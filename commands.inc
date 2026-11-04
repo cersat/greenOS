@@ -7,6 +7,7 @@
 #include "lib/fs.h"
 #include "lib/settings.h"
 #include "lib/command.h"
+#include "lib/thread.h"
 
 extern int read_select;
 extern u8 sector_buffer[PART_SIZE];

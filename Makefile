@@ -138,7 +138,15 @@ build:
 	    echo "diskcall.asm compiled"
 	    rebuilt=1
 	fi
-	obj_files+=("$$ISR_OBJ" "$$DC_OBJ")
+
+	THREAD_OBJ="$(CACHE_DIR)/thread_switch.o"
+	if should_compile "thread_switch.asm" "$$THREAD_OBJ"; then
+	    nasm -f elf32 thread_switch.asm -o "$$THREAD_OBJ"
+	    mark_compiled "thread_switch.asm"
+	    echo "thread_switch.asm compiled"
+	    rebuilt=1
+	fi
+	obj_files+=("$$ISR_OBJ" "$$DC_OBJ" "$$THREAD_OBJ")
 
 	# 5. Линковка. Если ничего не перекомпилировалось, а linker.ld и список
 	# объектников те же - берём kernel.elf/kernel.bin из кеша вместо линковки.

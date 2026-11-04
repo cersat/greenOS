@@ -7,8 +7,8 @@
 #include "lib/command.h"
 #include "lib/settings.h"
 #include "lib/cxx.h"
+#include "lib/thread.h"
 
-// В начало файла, после #include
 // Символы на стыке с ассемблером (isr.s) - без манглинга имён
 extern "C" {
 extern void idt_flush(u32);
@@ -506,6 +506,7 @@ void execute_command(command comm) {
 void kinit(void) {
     VGA_COLOR = 0x0F;
     clear_screen();
+    init_terminals();
     core_state++;
     disk_init();
     core_state++;
