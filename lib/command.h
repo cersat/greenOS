@@ -2,6 +2,11 @@
 #define COMMAND_H
 
 #include "in-out.h"
+
+#define CMD_BUFFER_SIZE 256
+extern char num[CMD_BUFFER_SIZE];
+extern int count;
+
 #define RET_ERRCODE(code, str) \
     do { \
         ret.errorcode = (code); \
@@ -15,15 +20,18 @@ typedef struct {
 } cmd_ret;
 
 typedef struct {
-    char args[64][64];
+    char args[CMD_BUFFER_SIZE];
     u8 amount;
 } cmd_args;
 
 typedef struct {
     cmd_ret (*func_ptr)(cmd_args);
-    char name[32];
+    const char name[32];
 } run_cmd;
 
+char *parse_vars(char *str, char **var_names, char **var_values, u32 var_count);
 cmd_args get_args(char *str_args);
+char *get_arg_p(cmd_args *args, u8 num);
+#define get_arg(a, n) get_arg_p(&(a), (n))
 
 #endif

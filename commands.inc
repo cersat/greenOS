@@ -1,3 +1,28 @@
+#ifdef __INTELLISENSE__
+#include "lib/in-out.h"
+#include "lib/video.h"
+#include "lib/keyboard.h"
+#include "lib/string.h"
+#include "lib/disk.h"
+#include "lib/fs.h"
+#include "lib/settings.h"
+#include "lib/command.h"
+
+extern int read_select;
+extern u8 sector_buffer[PART_SIZE];
+extern char tab_len;
+extern u8 utc;
+extern u8 inited;
+
+void run_script(u32 sector);
+void compile_script(u32 src, u32 dst);
+void scan_pci(void);
+void Cpanic(char *err);
+void delay(unsigned int ms);
+void rtc_wait(void);
+u8 rtc_read(u8 reg);
+#endif
+
 cmd_ret cmd_cls(cmd_args args) {
 	(void)args;
 	clear_screen();
@@ -14,18 +39,17 @@ cmd_ret cmd_color(cmd_args args) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
     int prev_color = VGA_COLOR;
-	VGA_COLOR = (str_to_hex(args.args[0][0]) << 4) | str_to_hex(args.args[0][1]);
+	VGA_COLOR = (str_to_hex(get_arg(args, 0)[0]) << 4) | str_to_hex(get_arg(args, 0)[1]);
     if(!VGA_COLOR) {
         VGA_COLOR = prev_color;
-        ret.errorcode = 1;
-        strcat(ret.error, "Incorrect color");
+        RET_ERRCODE(1, "Incorrect color");
     }
 	return ret;
 }
 
 cmd_ret cmd_echo(cmd_args args) {
     put_char('\n');
-    write_string(args.args[0]);
+    write_string(get_arg(args, 0));
 	cmd_ret ret;
 	ret.errorcode = 0;
 	return ret;
@@ -37,7 +61,7 @@ cmd_ret cmd_delay(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    int del = str_to_int(args.args[0]);
+    int del = str_to_int(get_arg(args, 0));
     if(del <= 0 || del >= 100000) {
 		RET_ERRCODE(1, "Invalid delay");
     }
@@ -49,6 +73,9 @@ cmd_ret cmd_run(cmd_args args) {
 	(void)args;
 	cmd_ret ret;
 	ret.errorcode = 0;
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) { 
 		RET_ERRCODE(2, "No file selected");
     }
@@ -62,13 +89,16 @@ cmd_ret cmd_dumb(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) {
 		RET_ERRCODE(2, "No file selected");
     }
     put_char('\n');
-    readFilePart(read_select, str_to_int(args.args[0]), sector_buffer);
+    readFilePart(read_select, str_to_int(get_arg(args, 0)), sector_buffer);
 
-    for (int i = 0; i < 512; i += 16) {
+    for (u32 i = 0; i < PART_SIZE; i += 16) {
         wsf("dc ", i, ':');
 
         for (int j = 0; j < 16; j++) {
@@ -108,15 +138,18 @@ cmd_ret cmd_strwrite(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) {
 		RET_ERRCODE(2, "No file selected");
     }
-    for (int i = 0; i < 512; i++) sector_buffer[i] = 0;
+    for (u32 i = 0; i < PART_SIZE; i++) sector_buffer[i] = 0;
 
     put_char('\n');
-    get_string((char*)sector_buffer, 27, 512, 0b011);
-    setFile(read_select, str_to_int(args.args[0]), sector_buffer);
-    for (int i = 0; i < 512; i++) sector_buffer[i] = 0;
+    get_string((char*)sector_buffer, 27, PART_SIZE, 0b011);
+    setFile(read_select, str_to_int(get_arg(args, 0)), sector_buffer);
+    for (u32 i = 0; i < PART_SIZE; i++) sector_buffer[i] = 0;
     return ret;
 }
 
@@ -126,24 +159,27 @@ cmd_ret cmd_write(cmd_args args) {
     if(args.amount < 2) {
         RET_ERRCODE(3, "Insufficient arguments");
     }
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) {
         RET_ERRCODE(2, "No file selected");
     }
-    for (int i = 0; i < 512; i++) sector_buffer[i] = 0;
+    for (u32 i = 0; i < PART_SIZE; i++) sector_buffer[i] = 0;
 
     int pos = 0;
-    for (int j = 1; j < args.amount && pos < 511; j++) {
-        if (j > 1 && pos < 511) sector_buffer[pos++] = ' ';  // разделитель между склеенными аргументами
+    for (int j = 1; j < args.amount && pos < PART_SIZE - 1; j++) {
+        if (j > 1 && pos < PART_SIZE - 1) sector_buffer[pos++] = ' ';  // разделитель между склеенными аргументами
         int i = 0;
-        while (args.args[j][i] && pos < 511) {
-            sector_buffer[pos++] = args.args[j][i];
+        while (get_arg(args, j)[i] && pos < PART_SIZE - 1) {
+            sector_buffer[pos++] = get_arg(args, j)[i];
             i++;
         }
     }
 
-    setFile(read_select, str_to_int(args.args[0]), sector_buffer);
+    setFile(read_select, str_to_int(get_arg(args, 0)), sector_buffer);
 
-    for (int k = 0; k < 512; k++) sector_buffer[k] = 0;
+    for (u32 k = 0; k < PART_SIZE; k++) sector_buffer[k] = 0;
     return ret;
 }
 
@@ -153,13 +189,16 @@ cmd_ret cmd_read(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) {
 		RET_ERRCODE(2, "No file selected");
     }
-    for (int i = 0; i < 512; i++) sector_buffer[i] = 0;
-    readFilePart(read_select, str_to_int(args.args[0]), sector_buffer);
+    for (u32 i = 0; i < PART_SIZE; i++) sector_buffer[i] = 0;
+    readFilePart(read_select, str_to_int(get_arg(args, 0)), sector_buffer);
     put_char('\n');
-    for (int i = 0; i < 512; i++)
+    for (u32 i = 0; i < PART_SIZE; i++)
         if (sector_buffer[i]) put_char(sector_buffer[i]);
     return ret;
 }
@@ -170,7 +209,10 @@ cmd_ret cmd_select(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    u32 mark = findFile(args.args[0]);
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
+    u32 mark = findFile(get_arg(args, 0));
     if (mark == 0) {
 		RET_ERRCODE(4, "File not found");
     }
@@ -184,7 +226,7 @@ cmd_ret cmd_tab(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    tab_len = str_to_int(args.args[0]);
+    tab_len = str_to_int(get_arg(args, 0));
     return ret;
 }
 
@@ -227,7 +269,16 @@ cmd_ret cmd_touch(cmd_args args) {
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    createFile(args.args[0]);
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
+    char *path = get_arg(args, 0);
+    if (findFile(path)) {
+        RET_ERRCODE(8, "File already exists");
+    }
+    if (!createFile(path)) {
+        RET_ERRCODE(7, "Cannot create file");
+    }
     return ret;
 }
 
@@ -235,6 +286,9 @@ cmd_ret cmd_del(cmd_args args) {
     (void)args;
     cmd_ret ret;
     ret.errorcode = 0;
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     if (read_select == 0) {
 		RET_ERRCODE(2, "No file selected");
     }
@@ -245,8 +299,11 @@ cmd_ret cmd_del(cmd_args args) {
 cmd_ret cmd_dir(cmd_args args) {
     cmd_ret ret;
     ret.errorcode = 0;
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
     put_char(newline);
-    if (args.amount >= 1) listFiles(write_string, args.args[0]);
+    if (args.amount >= 1) listFiles(write_string, get_arg(args, 0));
     else listFiles(write_string, "/");
     return ret;
 }
@@ -257,8 +314,8 @@ cmd_ret cmd_in(cmd_args args) {
 	if(args.amount < 2) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    char mode = args.args[0][0];
-    u16 port = str_to_int(args.args[1]);
+    char mode = get_arg(args, 0)[0];
+    u16 port = str_to_int(get_arg(args, 1));
     char buf[5];
     put_char(newline);
     if (mode == 'b') write_string(int_to_str(inb(port), buf, 5));
@@ -273,9 +330,9 @@ cmd_ret cmd_out(cmd_args args) {
 	if(args.amount < 3) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    char mode = args.args[0][0];
-    u16 port = str_to_int(args.args[1]);
-    u32 val = str_to_int(args.args[2]);
+    char mode = get_arg(args, 0)[0];
+    u16 port = str_to_int(get_arg(args, 1));
+    u32 val = str_to_int(get_arg(args, 2));
     if (mode == 'b') outb(port, val);
     if (mode == 'w') outw(port, val);
     if (mode == 'l') outl(port, val);
@@ -313,7 +370,7 @@ cmd_ret cmd_utc(cmd_args args) {
         wsf("\nsd", "UTC: +", utc);
 		return ret;
 	}
-    s16 t_utc = str_to_int(args.args[0]);
+    s16 t_utc = str_to_int(get_arg(args, 0));
     if(t_utc != -1) utc = t_utc;
     return ret;
 }
@@ -321,14 +378,35 @@ cmd_ret cmd_utc(cmd_args args) {
 cmd_ret cmd_format(cmd_args args) {
     cmd_ret ret;
     ret.errorcode = 0;
-	if(args.amount < 1 || args.args[0][15] == 0) {
+	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-	format(args.args[0]);
+	format(get_arg(args, 0));
     return ret;
 }
 
-run_cmd commands[] = {
+cmd_ret cmd_compile(cmd_args args) {
+    cmd_ret ret;
+    ret.errorcode = 0;
+	if(args.amount < 1) {
+        RET_ERRCODE(3, "Insufficient arguments");
+	}
+    if (!inited) {
+        RET_ERRCODE(6, "Disk not initialised");
+    }
+    if (read_select == 0) {
+        RET_ERRCODE(2, "No file selected");
+    }
+    u32 dst = findFile(get_arg(args, 0));
+    if(dst) {
+        compile_script(read_select, dst);
+        return ret;
+    } else {
+        RET_ERRCODE(5, "Incorrect destination");
+    }
+}
+
+const run_cmd commands[] = {
 	{cmd_cls, "cls"},
     {cmd_color, "color"},
     {cmd_echo, "echo"},
@@ -354,4 +432,5 @@ run_cmd commands[] = {
     {cmd_date, "date"},
     {cmd_utc, "utc"},
     {cmd_format, "format"},
+    {cmd_compile, "compile"},
 };

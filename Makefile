@@ -1,6 +1,6 @@
 # Makefile для greenOS - заменяет create.sh, getFiles.sh, run.sh
 #
-#   make create   - собрать и сформировать os-image.bin, запустить os-image-create.bat (Rufus)
+#   make create   - собрать и сформировать os-image.bin (запись на флешку: см. сообщение в конце)
 #   make get      - собрать, обновить disk.img и os-image.bin (без запуска чего-либо)
 #   make run      - собрать, обновить disk.img, запустить QEMU
 #
@@ -14,19 +14,26 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .SILENT:
 
-TOOLCHAIN := /c/msys64/i686-elf-tools/bin
-CC := $(TOOLCHAIN)/i686-elf-gcc
-LD := $(TOOLCHAIN)/i686-elf-ld
-OBJCOPY := $(TOOLCHAIN)/i686-elf-objcopy
-export PATH := $(TOOLCHAIN):$(PATH)
+# Нативный тулчейн Linux (g++ с -m32, ld с -m elf_i386).
+# Если установлен кросс-компилятор i686-elf-*, можно переопределить:
+#   make CXX=i686-elf-g++ LD=i686-elf-ld OBJCOPY=i686-elf-objcopy
+# Нужны пакеты: g++-multilib nasm qemu-system-x86 python3
+CXX ?= g++
+LD ?= ld
+OBJCOPY ?= objcopy
+LDFLAGS := -m elf_i386 -z noexecstack
 
 CACHE_DIR := .build_cache
 
-CFLAGS := -ffreestanding -m32 \
-          -fno-stack-protector -fno-pic \
-          -Wbuiltin-declaration-mismatch \
-          -mgeneral-regs-only -mno-mmx \
-          -mno-sse -mno-sse2 -Wall -Wextra
+# -fno-exceptions -fno-rtti      : в ядре нет рантайма для исключений и RTTI
+# -fno-threadsafe-statics        : статические переменные без guard-функций (нет потоков)
+# -fno-asynchronous-unwind-tables: не плодить .eh_frame, которого нет в linker.ld
+CXXFLAGS := -std=gnu++17 -ffreestanding -m32 \
+            -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+            -fno-stack-protector -fno-pic -fno-asynchronous-unwind-tables \
+            -Wbuiltin-declaration-mismatch \
+            -mgeneral-regs-only -mno-mmx \
+            -mno-sse -mno-sse2 -Wall -Wextra -Werror
 
 .PHONY: all create get run build update-disk clean
 
@@ -45,9 +52,14 @@ build:
 	    printf '%s' "$$1" | md5sum | cut -d' ' -f1
 	}
 
+	# C++: хеш вывода препроцессора (все #include развёрнуты).
+	# Ассемблер (.s/.asm): g++ -E на нём выдаёт пустоту, поэтому хешируем сам файл.
 	preprocessed_hash() {
 	    local src="$$1"
-	    $(CC) $(CFLAGS) -E "$$src" 2>/dev/null | md5sum | cut -d' ' -f1
+	    case "$$src" in
+	        *.cpp) $(CXX) $(CXXFLAGS) -E "$$src" 2>/dev/null | md5sum | cut -d' ' -f1 ;;
+	        *)     md5sum < "$$src" | cut -d' ' -f1 ;;
+	    esac
 	}
 
 	should_compile() {
@@ -81,27 +93,31 @@ build:
 	    rm -f tramp.bin
 	    echo "$$TRAMP_CURRENT" > "$$TRAMP_HASH_FILE"
 	    echo "tramp.asm compiled -> lib/tramp_blob.h regenerated"
+	    rebuilt=1
 	fi
 
 	obj_files=()
+	rebuilt=0
 
-	# 2. Компиляция kernel.c (commands.inc уже учтён хешем после препроцессинга)
+	# 2. Компиляция kernel.cpp (commands.inc уже учтён хешем после препроцессинга)
 	KERNEL_OBJ="$(CACHE_DIR)/kernel.o"
-	if should_compile "kernel.c" "$$KERNEL_OBJ"; then
-	    $(CC) $(CFLAGS) -c kernel.c -o "$$KERNEL_OBJ"
-	    mark_compiled "kernel.c"
-	    echo "kernel.c compiled"
+	if should_compile "kernel.cpp" "$$KERNEL_OBJ"; then
+	    $(CXX) $(CXXFLAGS) -c kernel.cpp -o "$$KERNEL_OBJ"
+	    mark_compiled "kernel.cpp"
+	    echo "kernel.cpp compiled"
+	    rebuilt=1
 	fi
 	obj_files+=("$$KERNEL_OBJ")
 
-	# 3. Компиляция файлов из lib/*.c (tramp_blob.h тоже учтён хешем disk.c)
-	for src in lib/*.c; do
+	# 3. Компиляция файлов из lib/*.cpp (tramp_blob.h тоже учтён хешем disk.cpp)
+	for src in lib/*.cpp; do
 	    flat_name="$${src//\//_}"
-	    obj="$(CACHE_DIR)/$${flat_name%.c}.o"
+	    obj="$(CACHE_DIR)/$${flat_name%.cpp}.o"
 	    if should_compile "$$src" "$$obj"; then
-	        $(CC) $(CFLAGS) -c "$$src" -o "$$obj"
+	        $(CXX) $(CXXFLAGS) -c "$$src" -o "$$obj"
 	        mark_compiled "$$src"
 	        echo "$$src compiled"
+	        rebuilt=1
 	    fi
 	    obj_files+=("$$obj")
 	done
@@ -112,6 +128,7 @@ build:
 	    nasm -f elf32 isr.s -o "$$ISR_OBJ"
 	    mark_compiled "isr.s"
 	    echo "isr.s compiled"
+	    rebuilt=1
 	fi
 
 	DC_OBJ="$(CACHE_DIR)/diskcall.o"
@@ -119,12 +136,26 @@ build:
 	    nasm -f elf32 diskcall.asm -o "$$DC_OBJ"
 	    mark_compiled "diskcall.asm"
 	    echo "diskcall.asm compiled"
+	    rebuilt=1
 	fi
 	obj_files+=("$$ISR_OBJ" "$$DC_OBJ")
 
-	# 5. Линковка (делаем всегда - дёшево по сравнению с компиляцией)
-	$(LD) -T linker.ld -o kernel.elf "$${obj_files[@]}"
-	$(OBJCOPY) -O binary kernel.elf kernel.bin
+	# 5. Линковка. Если ничего не перекомпилировалось, а linker.ld и список
+	# объектников те же - берём kernel.elf/kernel.bin из кеша вместо линковки.
+	link_sig=$$( { cat linker.ld; printf '%s\n' "$${obj_files[@]}"; } | md5sum | cut -d' ' -f1 )
+	if [ "$$rebuilt" -eq 0 ] \
+	   && [ -f "$(CACHE_DIR)/link.sig" ] && [ "$$(cat "$(CACHE_DIR)/link.sig")" == "$$link_sig" ] \
+	   && [ -f "$(CACHE_DIR)/kernel.elf" ] && [ -f "$(CACHE_DIR)/kernel.bin" ]; then
+	    cp "$(CACHE_DIR)/kernel.elf" kernel.elf
+	    cp "$(CACHE_DIR)/kernel.bin" kernel.bin
+	    echo "link: restored from cache"
+	else
+	    $(LD) $(LDFLAGS) -T linker.ld -o kernel.elf "$${obj_files[@]}"
+	    $(OBJCOPY) -O binary kernel.elf kernel.bin
+	    cp kernel.elf "$(CACHE_DIR)/kernel.elf"
+	    cp kernel.bin "$(CACHE_DIR)/kernel.bin"
+	    echo "$$link_sig" > "$(CACHE_DIR)/link.sig"
+	fi
 
 	kernel_size=$$(stat -c%s kernel.bin)
 	kernel_sectors=$$(( (kernel_size + 511) / 512 ))
@@ -139,20 +170,20 @@ build:
 # ---------------------------------------------------------------------------
 update-disk: build
 	if [ ! -f disk.img ]; then
-	    dd if=/dev/zero of=disk.img bs=1M count=16 status=none
+	    dd if=/dev/zero of=disk.img bs=1M count=64 status=none
 	fi
 	dd if=boot.bin of=disk.img conv=notrunc status=none
 	dd if=kernel.bin of=disk.img bs=512 seek=1 conv=notrunc status=none
 	echo "Updated disk.img"
 
 # ---------------------------------------------------------------------------
-# make create - аналог create.sh: os-image.bin + запуск os-image-create.bat (Rufus)
+# make create - аналог create.sh: os-image.bin
 # ---------------------------------------------------------------------------
 create: build
 	cat boot.bin kernel.bin > os-image.bin
-	./os-image-create.bat
 	rm -f kernel.bin boot.bin kernel.elf
 	echo "built os-image.bin"
+	echo "запись на флешку: sudo dd if=os-image.bin of=/dev/sdX bs=4M conv=fsync status=progress"
 	echo "finished create"
 
 # ---------------------------------------------------------------------------

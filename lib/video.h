@@ -13,9 +13,6 @@ extern u8 automs;
 
 extern u8 VGA_COLOR;
 
-extern char num[256];
-extern int count;
-
 void move_cursor(void);
 void del_symbol(void);
 

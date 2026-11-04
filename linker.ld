@@ -20,6 +20,22 @@ SECTIONS
     *(.data*)
   } :data
 
+  /* Конструкторы глобальных объектов C++ (запускает cxx_init из lib/cxx.cpp).
+     .init_array - современный формат GCC, .ctors - старый, оба поддержаны. */
+  .init_array : {
+    PROVIDE(__init_array_start = .);
+    KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+    KEEP(*(.init_array))
+    PROVIDE(__init_array_end = .);
+  } :data
+
+  .ctors : {
+    PROVIDE(__ctors_start = .);
+    KEEP(*(SORT(.ctors.*)))
+    KEEP(*(.ctors))
+    PROVIDE(__ctors_end = .);
+  } :data
+
   .bss : {
     PROVIDE(bss_start_marker = .);
     *(.bss*)

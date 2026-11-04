@@ -3,17 +3,17 @@
 #include "in-out.h"
 #include "string.h"
 
-#define BITMAP_SECTOR    51    // где НАЧИНАЕТСЯ bitmap (фиксировано)
+#define BITMAP_SECTOR    201    // где НАЧИНАЕТСЯ bitmap (фиксировано, с большим запасом от роста ядра)
 #define SLOTS_PER_SECTOR 127   // marks в одном list-секторе (508 байт) + 4 байта на "next"
 
-u32 disk_s = 49;
-u32 list_s = 50;    // корень единственного списка файлов (всегда фиксирован)
+u32 disk_s = 199;
+u32 list_s = 200;    // корень единственного списка файлов (всегда фиксирован)
 u8 inited = 0;
 char disk_name[16];
 u32 diskptr;
 u32 bitmap_sectors = 1;
-u32 data_start = 64;
-u32 data_sectors_total = 512 * 8;
+u32 data_start = 202;   // значение-заглушка до первого init_fs()/format(), синхронизировано с новым BITMAP_SECTOR=201
+u32 data_sectors_total = 0;
 
 /* ---------- init / format ---------- */
 
@@ -32,6 +32,10 @@ void init_fs() {
 	diskptr = p3 + p2 + p1 + p0;
 
 	u32 total = disk_get_total_sectors();
+	if (total < list_s + 100) {
+		inited = 0;
+		return;
+	}
 	if (total > diskptr) {
 		u32 span = total - diskptr;
 		bitmap_sectors = (span + 4096 - 1) / 4096;
@@ -42,6 +46,11 @@ void init_fs() {
 }
 
 void format(char *name) {
+	u32 total = disk_get_total_sectors();
+	if (total < list_s + 100) {
+		inited = 0;
+		return;
+	}
 	u8 buf[512] = {0};
 	buf[0] = 'M'; buf[1] = 'A'; buf[2] = 'T';
 	memcpy(&buf[3], name, 16);
@@ -57,7 +66,6 @@ void format(char *name) {
 	u8 zero[512] = {0};
 	disk_write_lba(list_s, zero);
 
-	u32 total = disk_get_total_sectors();
 	if (total > diskptr) {
 		u32 span = total - diskptr;
 		bitmap_sectors = (span + 4096 - 1) / 4096;
@@ -204,14 +212,26 @@ static u32 find_free_slot() {
 
 /* ---------- файлы ---------- */
 
+static u32 get_next(u8 *sector_buf) {
+	return sector_buf[508] | (sector_buf[509] << 8) | (sector_buf[510] << 16) | ((u32)sector_buf[511] << 24);
+}
+
+static void put_next(u8 *sector_buf, u32 next) {
+	sector_buf[508] = (u8)(next & 0xFF);
+	sector_buf[509] = (u8)((next >> 8) & 0xFF);
+	sector_buf[510] = (u8)((next >> 16) & 0xFF);
+	sector_buf[511] = (u8)((next >> 24) & 0xFF);
+}
+
 file getFile(u32 mark) {
-	file ret = {0};
+	file ret = {};
 	if (!inited || mark == 0) return ret;
 	u8 buf[512];
 	disk_read_lba(mark, buf);
 	memcpy(ret.path, buf, 128);
 	ret.mark_s = mark;
-	memcpy(ret.content, &buf[128], MAX_CONTENT * 4);
+	ret.first      = buf[128] | (buf[129] << 8) | (buf[130] << 16) | ((u32)buf[131] << 24);
+	ret.part_count = buf[132] | (buf[133] << 8) | (buf[134] << 16) | ((u32)buf[135] << 24);
 	return ret;
 }
 
@@ -219,26 +239,84 @@ void writeFile(file *f) {
 	if (!inited || f->mark_s == 0) return;
 	u8 buf[512] = {0};
 	memcpy(buf, f->path, 128);
-	memcpy(&buf[128], f->content, MAX_CONTENT * 4);
+	buf[128] = (u8)(f->first & 0xFF);
+	buf[129] = (u8)((f->first >> 8) & 0xFF);
+	buf[130] = (u8)((f->first >> 16) & 0xFF);
+	buf[131] = (u8)((f->first >> 24) & 0xFF);
+	buf[132] = (u8)(f->part_count & 0xFF);
+	buf[133] = (u8)((f->part_count >> 8) & 0xFF);
+	buf[134] = (u8)((f->part_count >> 16) & 0xFF);
+	buf[135] = (u8)((f->part_count >> 24) & 0xFF);
 	disk_write_lba(f->mark_s, buf);
 }
 
-void setFile(u32 mark, u8 part, u8 *content) {
-	if (!inited || part >= MAX_CONTENT) return;
+// Найти LBA части part, идя по цепочке от first.
+// grow=1 - достраивать цепочку (и обновлять part_count в марке), 0 - только искать.
+// Возвращает 0, если части нет (или нет места на диске).
+static u32 part_lba(u32 mark, u32 part, u8 grow) {
+	if (!inited || mark == 0) return 0;
+
 	file f = getFile(mark);
-	if (f.content[part] == 0) {
-		f.content[part] = alloc_sector();
-		if (f.content[part] == 0) return;
+	if (f.mark_s == 0) return 0;
+
+	u8 buf[512];
+	u8 zero[512] = {0};
+
+	if (f.first == 0) {
+		if (!grow) return 0;
+		u32 s = alloc_sector();
+		if (s == 0) return 0;
+		disk_write_lba(s, zero);
+		f.first = s;
+		f.part_count = 1;
 		writeFile(&f);
 	}
-	disk_write_lba(f.content[part], content);
+
+	u32 cur = f.first;
+	for (u32 hop = 0; hop < part; hop++) {
+		disk_read_lba(cur, buf);
+		u32 next = get_next(buf);
+
+		if (next == 0) {
+			if (!grow) return 0;
+			next = alloc_sector();
+			if (next == 0) return 0;
+			disk_write_lba(next, zero);
+			put_next(buf, next);
+			disk_write_lba(cur, buf);
+		}
+		cur = next;
+	}
+
+	if (grow && f.part_count < part + 1) {
+		f.part_count = part + 1;
+		writeFile(&f);
+	}
+	return cur;
 }
 
-u8 readFilePart(u32 mark, u8 part, u8 *out_buf) {
-	if (!inited || part >= MAX_CONTENT) return 0;
-	file f = getFile(mark);
-	if (f.content[part] == 0) return 0;
-	disk_read_lba(f.content[part], out_buf);
+// Записать PART_SIZE (508) байт данных в часть part. Указатель на следующую
+// часть сохраняется как есть - наружу он не отдаётся и снаружи не задаётся.
+void setFile(u32 mark, u32 part, u8 *content) {
+	if (!inited) return;
+	u32 lba = part_lba(mark, part, 1);
+	if (lba == 0) return;
+
+	u8 buf[512];
+	disk_read_lba(lba, buf);          // читаем, чтобы не потерять next в хвосте
+	memcpy(buf, content, PART_SIZE);
+	disk_write_lba(lba, buf);
+}
+
+// Прочитать PART_SIZE (508) байт данных части part. Хвост с указателем наружу не идёт.
+u8 readFilePart(u32 mark, u32 part, u8 *out_buf) {
+	if (!inited) return 0;
+	u32 lba = part_lba(mark, part, 0);
+	if (lba == 0) return 0;
+
+	u8 buf[512];
+	disk_read_lba(lba, buf);
+	memcpy(out_buf, buf, PART_SIZE);
 	return 1;
 }
 
@@ -251,7 +329,7 @@ u32 createFile(const char *path) {
 	u32 mark = alloc_sector();
 	if (mark == 0) return 0;
 
-	file f = {0};
+	file f = {};
 	memcpy(f.path, path, (strlen(path) > 127) ? 127 : strlen(path));
 	f.mark_s = mark;
 	writeFile(&f);
@@ -263,9 +341,16 @@ u32 createFile(const char *path) {
 void deleteFile(u32 mark) {
 	if (!inited || mark == 0) return;
 
+	// освобождаем всю цепочку частей
 	file f = getFile(mark);
-	for (u8 i = 0; i < MAX_CONTENT; i++)
-		if (f.content[i]) free_sector(f.content[i]);
+	u32 cur_part = f.first;
+	while (cur_part) {
+		u8 pbuf[512];
+		disk_read_lba(cur_part, pbuf);
+		u32 next = get_next(pbuf);
+		free_sector(cur_part);
+		cur_part = next;
+	}
 
 	free_sector(mark);
 
@@ -315,7 +400,7 @@ void listFiles_(void (*print)(const char*)) {
 	listFiles(print, "/");
 }
 
-void listFiles(void (*print)(const char*), char *filter) {
+void listFiles(void (*print)(const char*), const char *filter) {
 	if (!inited) return;
 	u32 flen = strlen(filter);
 
@@ -340,4 +425,9 @@ void listFiles(void (*print)(const char*), char *filter) {
 
 		cur = buf[508] | (buf[509] << 8) | (buf[510] << 16) | ((u32)buf[511] << 24);
 	}
+}
+
+u32 count_sectors(u32 mark) {
+	file f = getFile(mark);
+	return f.part_count;
 }

@@ -1,8 +1,9 @@
 #include "in-out.h"
 #include "disk.h"
 #include "tramp_blob.h"
+#include "string.h"
 
-extern void bios_call(void);
+extern "C" void bios_call(void);
 
 #define BCB_CMD    (*(volatile u8*)0x500A)
 #define BCB_DRIVE  (*(volatile u8*)0x500B)
@@ -11,7 +12,6 @@ extern void bios_call(void);
 #define BOOTDRV    (*(volatile u8*)0x0500)
 #define BOUNCE     ((volatile u8*)0x6000)
 
-extern void *memcpy(void *dest, const void *src, unsigned int n);
 
 static void dap_set(u16 cnt, u32 lba) {
     volatile u8 *d = (volatile u8*)0x5010;

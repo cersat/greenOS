@@ -1,5 +1,6 @@
 #ifndef STRING_H
 #define STRING_H
+
 #include "in-out.h"
 
 typedef __builtin_va_list va_list;
@@ -30,8 +31,12 @@ int str_to_int(const char* str);
 // Преобразует символ 0123456789abcdef в число
 u8 str_to_hex(char c);
 
+// Эти две функции компилятор вставляет в код сам (инициализация массивов нулями,
+// копирование структур), поэтому им нужны имена без C++-манглинга
+extern "C" {
 void *memset(volatile void *dest, int val, unsigned int n);
 void *memcpy(volatile void *dest, volatile const void *src, unsigned int n);
+}
 
 int strcmp(const char* s1, const char* s2);
 char *cut(char *str, const char *needle);

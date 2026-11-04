@@ -1,5 +1,6 @@
 #ifndef SETTINGS_H
 #define SETTINGS_H
+
 #include "in-out.h"
 
 s16 settings_read(u16 set);
