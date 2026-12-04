@@ -40,6 +40,7 @@ void writeFile(file *f);
 // наружу не отдаётся и снаружи не задаётся, ФС ведёт цепочку сама.
 void setFile(u32 mark, u32 part, u8 *content);
 u8   readFilePart(u32 mark, u32 part, u8 *out_buf);
+u8   readFileByte(u32 mark, u64 offset, u8 *out);
 
 u32  createFile(const char *path);
 void deleteFile(u32 mark);

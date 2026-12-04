@@ -24,6 +24,9 @@ void rtc_wait(void);
 u8 rtc_read(u8 reg);
 #endif
 
+extern const run_cmd commands[];
+extern const u32 commands_count;
+
 cmd_ret cmd_cls(cmd_args args) {
 	(void)args;
 	clear_screen();
@@ -407,11 +410,18 @@ cmd_ret cmd_compile(cmd_args args) {
     }
 }
 
+cmd_ret cmd_help(cmd_args) {
+    cmd_ret ret;
+    ret.errorcode = 0;
+	for (int i = 0; (u64)i < commands_count; i++) wsf("\ns", commands[i].name);
+    return ret;
+}
+
 const run_cmd commands[] = {
-	{cmd_cls, "cls"},
-    {cmd_color, "color"},
-    {cmd_echo, "echo"},
-    {cmd_delay, "delay"},
+	COMMAND(cls),
+    COMMAND(color),
+    COMMAND(echo),
+    COMMAND(delay),
     {cmd_run, "run"},
     {cmd_dumb, "dumb"},
     {cmd_info, "info"},
@@ -434,4 +444,7 @@ const run_cmd commands[] = {
     {cmd_utc, "utc"},
     {cmd_format, "format"},
     {cmd_compile, "compile"},
+    {cmd_help, "help"},
 };
+
+const u32 commands_count = sizeof(commands) / sizeof(run_cmd);

@@ -14,8 +14,10 @@ extern int count;
         return ret; \
     } while(0)
 
+#define COMMAND(name) {cmd_##name, #name}
+
 typedef struct {
-    int errorcode;
+    int errorcode = 0;
     char error[64];
 } cmd_ret;
 

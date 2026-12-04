@@ -320,6 +320,19 @@ u8 readFilePart(u32 mark, u32 part, u8 *out_buf) {
 	return 1;
 }
 
+u8 readFileByte(u32 mark, u64 offset, u8 *out) {
+	if (!inited || !out) return 0;
+	u32 off32 = (u32)offset;
+	u32 part = off32 / PART_SIZE;
+	u32 lba = part_lba(mark, part, 0);
+	if (lba == 0) return 0;
+	u8 buf[PART_SIZE];
+	readFilePart(mark, part, buf);
+	*out = buf[off32 % PART_SIZE];
+	return 1;
+}
+
+
 u32 createFile(const char *path) {
 	if (!inited) return 0;
 	if (findFile(path)) return 0;
