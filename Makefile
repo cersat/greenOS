@@ -215,5 +215,13 @@ run: update-disk
 	rm -f *.bin kernel.elf
 	echo "emulation ended"
 
+debug: update-disk
+	qemu-system-i386 \
+	  -drive format=raw,file=disk.img \
+	  -D qemu.log -monitor stdio \
+	  -d int -s -S < /dev/tty
+	rm -f *.bin kernel.elf
+	echo "emulation ended"
+
 clean:
 	rm -rf "$(CACHE_DIR)" *.bin *.elf lib/tramp_blob.h

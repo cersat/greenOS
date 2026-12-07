@@ -14,8 +14,10 @@ enum {
 };
 
 extern u8 automs;
-
+extern volatile u8* VGA;
 extern u8 VGA_COLOR;
+
+void ser_putc(char c);
 
 void move_cursor(void);
 void del_symbol(void);
@@ -25,8 +27,6 @@ void set_color(u8 x, u8 y, char c);
 char get_char(u8 x, u8 y);
 char get_color(u8 x, u8 y);
 
-void copy_screen(char *buf);
-void paste_screen(char *buf);
 void clear_screen(void);
 void move_screen(void);
 
@@ -68,7 +68,7 @@ class terminal {
 	char get_color(u8 x, u8 y);
 	void move_screen();
 	void copy_screen(char *buf);
-	void paste_screen(char *buf);
+	void paste_screen(volatile char *buf);
 	void put_char_color(char c, int color);
 	void put_char(char c);
 	void print_dec(u32 value);

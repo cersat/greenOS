@@ -4,6 +4,7 @@
 #include "string.h"
 
 extern "C" void bios_call(void);
+void idt_init(void);
 
 #define BCB_CMD    (*(volatile u8*)0x500A)
 #define BCB_DRIVE  (*(volatile u8*)0x500B)
@@ -37,6 +38,7 @@ int disk_read_lba(u32 lba, void *buf) {
     bios_call();
     if (BCB_CF) return BCB_AH ? BCB_AH : 0xFF;
     memcpy(buf, (void*)BOUNCE, 512);
+    idt_init();
     return 0;
 }
 
@@ -46,6 +48,7 @@ int disk_write_lba(u32 lba, void *buf) {
     BCB_CMD = 0x43;
     BCB_DRIVE = BOOTDRV;
     bios_call();
+    idt_init();
     return BCB_CF ? (BCB_AH ? BCB_AH : 0xFF) : 0;
 }
 
@@ -57,6 +60,7 @@ u32 disk_get_total_sectors(void) {
     BCB_CMD = 0x48;
     BCB_DRIVE = BOOTDRV;
     bios_call();
+    idt_init();
     if (BCB_CF) return 0;   /* extensions не поддерживаются или ошибка */
 
     return *(volatile u32*)(d + 0x10);   /* младшие 32 бита total_sectors */

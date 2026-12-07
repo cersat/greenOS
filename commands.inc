@@ -14,6 +14,8 @@ extern u8 sector_buffer[PART_SIZE];
 extern char tab_len;
 extern u8 utc;
 extern u8 inited;
+extern u8 termin;
+static char* const VGA;
 
 void run_script(u32 sector);
 void compile_script(u32 src, u32 dst);
@@ -132,7 +134,7 @@ cmd_ret cmd_info(cmd_args args) {
     cmd_ret ret;
     ret.errorcode = 0;
     file f = getFile(read_select);
-    wsf("ssxsssd", "\nmode: 32bit", "\ncolor: ", VGA_COLOR, "\nselect: ", f.path, "\ndisk size: ", data_sectors_total);
+    wsf("ssxsssdsd", "\nMode: 32bit", "\nColor: ", VGA_COLOR, "\nSelect: ", f.path, "\nDisk size: ", data_sectors_total, "\nThreads: ", thread_count());
     return ret;
 }
 
@@ -413,8 +415,30 @@ cmd_ret cmd_compile(cmd_args args) {
 cmd_ret cmd_help(cmd_args) {
     cmd_ret ret;
     ret.errorcode = 0;
-	for (int i = 0; (u64)i < commands_count; i++) wsf("\ns", commands[i].name);
+	for (int i = 0; (u64)i < commands_count; i++) { 
+        wsf("\ns", commands[i].name);
+        if(!(i%(VGA_HEIGHT))) read_key(1);
+    }
     return ret;
+}
+
+cmd_ret cmd_termin(cmd_args args) {
+	cmd_ret ret;
+	ret.errorcode = 0;
+	if(args.amount < 1) {
+        wsf("cd", newline, termin);
+        return ret;
+	}
+    int trm = str_to_int(get_arg(args, 0));
+    if(trm < 0 || trm > 9) {
+		RET_ERRCODE(1, "Invalid terminal");
+    }
+    else {
+        termin = trm;
+        terminals[termin].copy_screen((char*)VGA);
+        terminals[termin].move_cursor();
+    }
+	return ret;
 }
 
 const run_cmd commands[] = {
@@ -422,9 +446,9 @@ const run_cmd commands[] = {
     COMMAND(color),
     COMMAND(echo),
     COMMAND(delay),
-    {cmd_run, "run"},
-    {cmd_dumb, "dumb"},
-    {cmd_info, "info"},
+    COMMAND(run),
+    COMMAND(dumb),
+    COMMAND(info),
     {cmd_strwrite, "strwrite"},
     {cmd_write, "write"},
     {cmd_read, "read"},
@@ -442,9 +466,10 @@ const run_cmd commands[] = {
     {cmd_time, "time"},
     {cmd_date, "date"},
     {cmd_utc, "utc"},
-    {cmd_format, "format"},
-    {cmd_compile, "compile"},
-    {cmd_help, "help"},
+    COMMAND(format),
+    COMMAND(compile),
+    COMMAND(help),
+    COMMAND(termin),
 };
 
 const u32 commands_count = sizeof(commands) / sizeof(run_cmd);

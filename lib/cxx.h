@@ -11,7 +11,7 @@
 // Чего нет (нужны флаги -fno-exceptions -fno-rtti, см. Makefile):
 //   - throw / try / catch, dynamic_cast, typeid, стандартная библиотека
 
-#define CXX_HEAP_SIZE (64 * 1024)
+#define CXX_HEAP_SIZE (256 * 1024)
 
 // Вызвать один раз из _start после clear_bss(): запускает конструкторы
 // глобальных объектов (секции .init_array и .ctors).

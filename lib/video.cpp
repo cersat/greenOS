@@ -4,11 +4,11 @@
 
 u8 automs = 0;
 u8 termin = 0;
-static volatile u8* const VGA = (volatile u8*)0xB8000;
+volatile u8* VGA = (volatile u8*)0xB8000;
 
 u8 VGA_COLOR = 0x2;
 
-static inline void ser_putc(char c){
+void ser_putc(char c) {
 	while(!(inb(0x3F9-1+5) & 0x20));
 	outb(0x3F8, (u8)c);
 }
@@ -103,7 +103,7 @@ void terminal::copy_screen(char *buf) {
 	memcpy(buf, FAKEVGA, VGA_SIZE);
 }
 
-void terminal::paste_screen(char *buf) {
+void terminal::paste_screen(volatile char *buf) {
 	memcpy(FAKEVGA, buf, VGA_SIZE);
 }
 

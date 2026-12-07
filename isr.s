@@ -3,18 +3,21 @@ section .text
 
 GLOBAL idt_flush
 EXTERN isr_handler
+EXTERN irq_handler          ; <-- новый C-обработчик для IRQ
 
 idt_flush:
     mov eax, [esp+4]
     lidt [eax]
     ret
 
+; ===================== Исключения (0–31) =====================
+
 %macro ISR_NOERR 1
 GLOBAL isr%1
 isr%1:
     cli
-    push dword 0        ; фиктивный error code (CPU его не кладёт для этого вектора)
-    push dword %1        ; номер исключения
+    push dword 0
+    push dword %1
     jmp isr_common_stub
 %endmacro
 
@@ -22,30 +25,30 @@ isr%1:
 GLOBAL isr%1
 isr%1:
     cli
-    push dword %1        ; error code уже положен CPU, добавляем только номер
+    push dword %1
     jmp isr_common_stub
 %endmacro
 
-ISR_NOERR 0    ; #DE  Divide by zero  (divnull её и ловит)
-ISR_NOERR 1    ; #DB  Debug
-ISR_NOERR 2    ; NMI
-ISR_NOERR 3    ; #BP  Breakpoint
-ISR_NOERR 4    ; #OF  Overflow
-ISR_NOERR 5    ; #BR  Bound range
-ISR_NOERR 6    ; #UD  Invalid opcode
-ISR_NOERR 7    ; #NM  No FPU
-ISR_ERR   8    ; #DF  Double fault
-ISR_NOERR 9    ; Coproc overrun
-ISR_ERR   10   ; #TS  Invalid TSS
-ISR_ERR   11   ; #NP  Segment not present
-ISR_ERR   12   ; #SS  Stack fault
-ISR_ERR   13   ; #GP  General protection
-ISR_ERR   14   ; #PF  Page fault
-ISR_NOERR 15   ; Reserved
-ISR_NOERR 16   ; #MF  FPU error
-ISR_ERR   17   ; #AC  Alignment check
-ISR_NOERR 18   ; #MC  Machine check
-ISR_NOERR 19   ; #XM  SIMD error
+ISR_NOERR 0
+ISR_NOERR 1
+ISR_NOERR 2
+ISR_NOERR 3
+ISR_NOERR 4
+ISR_NOERR 5
+ISR_NOERR 6
+ISR_NOERR 7
+ISR_ERR   8
+ISR_NOERR 9
+ISR_ERR   10
+ISR_ERR   11
+ISR_ERR   12
+ISR_ERR   13
+ISR_ERR   14
+ISR_NOERR 15
+ISR_NOERR 16
+ISR_ERR   17
+ISR_NOERR 18
+ISR_NOERR 19
 ISR_NOERR 20
 ISR_NOERR 21
 ISR_NOERR 22
@@ -59,20 +62,53 @@ ISR_NOERR 29
 ISR_NOERR 30
 ISR_NOERR 31
 
+; ===================== IRQ (32–47) =====================
+
+%macro IRQ 2
+GLOBAL irq%1
+irq%1:
+    cli
+    push dword 0            ; фиктивный error code
+    push dword %2           ; номер вектора (32 + irq)
+    jmp irq_common_stub
+%endmacro
+
+; IRQ0 = таймер → вектор 32
+; IRQ1 = клавиатура → 33
+; ...
+IRQ 0, 32
+IRQ 1, 33
+;IRQ 2, 34
+;IRQ 3, 35
+;IRQ 4, 36
+;IRQ 5, 37
+;IRQ 6, 38
+;IRQ 7, 39
+;IRQ 8, 40
+;IRQ 9, 41
+;IRQ 10, 42
+;IRQ 11, 43
+;IRQ 12, 44
+;IRQ 13, 45
+;IRQ 14, 46
+;IRQ 15, 47
+
+; ===================== Общие обработчики =====================
+
 isr_common_stub:
-    pusha              ; edi,esi,ebp,esp,ebx,edx,ecx,eax
+    pusha
     push ds
     push es
     push fs
     push gs
 
-    mov ax, 0x10       ; data segment ядра
+    mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
 
-    push esp           ; передаём struct regs* в C
+    push esp
     call isr_handler
     add esp, 4
 
@@ -81,5 +117,31 @@ isr_common_stub:
     pop es
     pop ds
     popa
-    add esp, 8         ; int_no + err_code
+    add esp, 8
+    iretd
+
+; Общий код для IRQ (почти такой же, но вызывает irq_handler)
+irq_common_stub:
+    pusha
+    push ds
+    push es
+    push fs
+    push gs
+
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    push esp
+    call irq_handler          ; <-- C-функция для всех IRQ
+    add esp, 4
+
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popa
+    add esp, 8
     iretd
