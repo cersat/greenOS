@@ -3,6 +3,7 @@
 
 #include "in-out.h"
 #include "string.h"
+#include "command.h"
 
 #define VGA_WIDTH 80
 #define VGA_HEIGHT 25
@@ -58,6 +59,9 @@ class terminal {
 	u16 ccursor = 0;
 	u16 aautoms = 0;
 	u8 VVGA_COLOR = 0x2;
+	char num[CMD_BUFFER_SIZE];
+	char path[128] = "/";
+	int count = 0;
 
 	void move_cursor();
 	void del_symbol(void);

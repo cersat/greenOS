@@ -1,0 +1,41 @@
+alloc =40
+set =0 =42
+set =1 =32
+set =2 =35
+set =3 =111
+sets =20 "Happy new year"
+setch 8 9 =1
+inc =8
+jne 8 =80 60
+set =8 =0
+inc =9
+jne 9 =25 60
+add 4 =3 =7
+sub =40 4 =10
+add =40 4 =6
+add 6 =1 =11
+set =5 10
+setch 5 7 =0
+inc =5
+jne 5 11 150
+inc =4
+jne 4 =10 103
+setch =40 =4 =3
+setch =39 =6 =3
+setch =41 =8 =3
+setch =37 =9 =3
+setch =43 =11 =3
+setch =36 =12 =3
+setch =39 =13 =2
+setch =40 =13 =2
+setch =41 =13 =2
+setch =39 =14 =2
+setch =40 =14 =2
+setch =41 =14 =2
+set =12 =33
+set =13 =20
+setch 12 =17 13
+inc =12
+inc =13
+jne 13 =34 345
+in =14

@@ -3,9 +3,6 @@
 #include "keyboard.h"
 #include "string.h"
 
-char num[CMD_BUFFER_SIZE];
-int count = 0;
-
 static char parsed_vars_buf[CMD_BUFFER_SIZE];
 
 char *parse_vars(char *str, char **var_names, char **var_values, u32 var_count) {
@@ -136,4 +133,17 @@ char *get_arg_p(cmd_args *args, u8 num) {
         argptr++;
     }
     return argptr;
+}
+
+// N - число по адресу N
+// >N - Число по адресу по адресу N
+// =N - число N
+u32 get_address(u8 **memory, u16 size, char *temp) {
+	if(temp[0] == '=') return str_to_int(&temp[1]);
+	int a = str_to_int(&temp[temp[0] == '>']);
+	if(!*memory || a < 0 || a >= size) return 0;
+	if(temp[0] != '>') return (*memory)[a];
+	if(a + 1 >= size) return 0;
+	u32 p = (*memory)[a] | ((*memory)[a + 1] << 8);
+	return p < size ? (*memory)[p] : 0;
 }

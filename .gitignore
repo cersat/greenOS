@@ -9,4 +9,4 @@ os-image.bin
 *.elf
 *.error
 *.zip
-qemu.log
+*.log

@@ -32,6 +32,7 @@ void disk_init(void) {
 }
 
 int disk_read_lba(u32 lba, void *buf) {
+    cli();
     dap_set(1, lba);
     BCB_CMD = 0x42;
     BCB_DRIVE = BOOTDRV;
@@ -43,6 +44,7 @@ int disk_read_lba(u32 lba, void *buf) {
 }
 
 int disk_write_lba(u32 lba, void *buf) {
+    cli();
     memcpy((void*)BOUNCE, buf, 512);
     dap_set(1, lba);
     BCB_CMD = 0x43;
@@ -53,6 +55,7 @@ int disk_write_lba(u32 lba, void *buf) {
 }
 
 u32 disk_get_total_sectors(void) {
+    cli();
     volatile u8 *d = (volatile u8*)0x5010;
     *(volatile u16*)(d+0) = 0x1E;   /* buffer size, BIOS ждёт это поле заполненным */
     for (int i = 2; i < 0x1E; i++) d[i] = 0;

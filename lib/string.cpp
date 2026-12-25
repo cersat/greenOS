@@ -202,3 +202,66 @@ char *stradd(char *buffer, const char *str, const char *str2) {
 	buffer[i + j] = 0;
     return buffer;
 }
+
+static void sf_put(char *out, u32 size, u32 &pos, char c) {
+	if (pos + 1 < size) out[pos++] = c;
+}
+
+static void sf_str(char *out, u32 size, u32 &pos, const char *s) {
+	while (*s) sf_put(out, size, pos, *s++);
+}
+
+char *sf(char *out, u32 size, const char *fmt, ...) {
+	if (!size) return out;
+	va_list args;
+	va_start(args, fmt);
+	u32 pos = 0;
+
+	while (*fmt) {
+		switch (*fmt) {
+			case 's': {
+				char *s = va_arg(args, char*);
+				sf_str(out, size, pos, s);
+				break;
+			}
+			case 'd': {
+				int v = va_arg(args, int);
+				char buf[12];
+				sf_str(out, size, pos, int_to_str(v, buf, sizeof(buf)));
+				break;
+			}
+			case 'x': {
+				u32 v = va_arg(args, u32);
+				char buf[9];
+				sf_str(out, size, pos, hex_to_str(v, buf, sizeof(buf)));
+				break;
+			}
+			case 'b': {
+				u32 v = va_arg(args, u32);
+				for (int i = 31; i >= 0; i--) sf_put(out, size, pos, ((v >> i) & 1) + '0');
+				break;
+			}
+			case 'c': {
+				char c = (char)va_arg(args, int);
+				sf_put(out, size, pos, c);
+				break;
+			}
+			case ' ': {
+				sf_put(out, size, pos, ' ');
+				break;
+			}
+			case '\n': {
+				sf_put(out, size, pos, '\n');
+				break;
+			}
+			default: {
+				break;
+			}
+		}
+		fmt++;
+	}
+
+	va_end(args);
+	out[pos] = '\0';
+	return out;
+}

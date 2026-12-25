@@ -8,6 +8,9 @@
 #include "lib/settings.h"
 #include "lib/cxx.h"
 #include "lib/thread.h"
+#include "lib/debug.h"
+#include "lib/syscalls.h"
+#include "lib/process.h"
 
 // Символы на стыке с ассемблером (isr.s) - без манглинга имён
 extern "C" {
@@ -20,19 +23,19 @@ extern void isr16(void); extern void isr17(void); extern void isr18(void); exter
 extern void isr20(void); extern void isr21(void); extern void isr22(void); extern void isr23(void);
 extern void isr24(void); extern void isr25(void); extern void isr26(void); extern void isr27(void);
 extern void isr28(void); extern void isr29(void); extern void isr30(void); extern void isr31(void);
-extern void irq0();
+extern void irq0(); extern void irq1();
 }
 
 extern char bss_start_marker;
 extern char bss_end_marker;
 
-static void clear_bss(void)
+inline static void clear_bss(void)
 {
     char *p = &bss_start_marker;
     while (p < &bss_end_marker)
         *p++ = 0;
 }
-void execute(void);
+void execute(u8 termina);
 void kmain(u8 term);
 void kidle(void);
 
@@ -49,7 +52,7 @@ typedef struct {
   u32 ip, cs, flags;
 } interrupt_frame;
 
-void execute_command(command comm);
+void execute_command(command comm, u8 termina);
 
 char tab_len = 4;
 int read_select = 0;
@@ -64,13 +67,34 @@ void Cpanic(const char *err) __attribute__((noreturn));
 void Cpanic(const char *err) {
     VGA_COLOR = 0x4F;
     clear_screen();
-    wsf("ssdss", "                                     Kernel panic\n\n\n"
+    wsf("sdsss", "                                  Kernel panic\n\n\n"
         "Core state:", core_state, 
         "\nError: ", err, 
         "\npress any key to reboot");
+    
+    ser_flush_now();   // kidle уже не работает - сбрасываем serial напрямую
     wait_keypress();
     outb(0x64, 0xFE);
     while(1);
+}
+
+void Cpanic_exc(interrupt_frame *frame, const char *err) __attribute__((noreturn));
+void Cpanic_exc(interrupt_frame *frame, const char *err) {
+	static char panic_buf[256];
+	Cpanic(sf(panic_buf, sizeof(panic_buf), "ssdsdsdsdsdsdsdsdsdsdsdsd", err,
+		"\nint_no=", frame->int_no,
+		" err_code=", frame->err_code,
+		" ip=", frame->ip,
+		" flags=", frame->flags,
+		"\neax=", frame->eax,
+		" ebx=", frame->ebx,
+		" ecx=", frame->ecx,
+		" edx=", frame->edx,
+		"\nesi=", frame->esi,
+		" edi=", frame->edi,
+		" ebp=", frame->ebp,
+		" esp=", (u32)(&frame->flags + 1)
+	));
 }
 
 void rtc_wait() {
@@ -96,65 +120,6 @@ u8 rtc_read(u8 reg) {
     } else {
         return (val & 0x0F) + ((val >> 4) * 10);  // BCD -> обычное число
     }
-}
-
-void run_script(u32 sector) {
-    static u8 script_buffer[MAX_PARTS * PART_SIZE];
-    memset(script_buffer, 0, MAX_PARTS * PART_SIZE);
-
-    u32 parts = count_sectors(sector);
-    if (parts > MAX_PARTS) parts = MAX_PARTS;
-    u32 total_bytes = parts * PART_SIZE;
-
-    char rnum[128];
-    int rcount = 0;// счетчик символов в rnum
-    int i = 0;
-    u16 strings = 0;
-    for (; (u32)i < total_bytes; i++) {
-        if(!(i % PART_SIZE)) readFilePart(sector, i / PART_SIZE, &script_buffer[i]);
-        char c = script_buffer[i];
-
-        // Пропускаем пустые байты
-        if (!c) continue;
-        if ((u8)c == 0xFF) continue;
-
-        if (c == 10) {                       // символ конца команды
-            strings++;
-            rnum[rcount] = '\0';             // завершение строки
-            char *cmd;
-            char *args;
-
-            split_command(rnum, &cmd, &args);
-            command comm;
-            comm.cmd = cmd;
-            comm.args = args;
-            comm.runner = 2;
-            execute_command(comm);      // выполняем команду
-            rcount = 0;                      // готовимся к следующей команде
-        } else {
-            if (rcount < (int)sizeof(rnum)-1) {
-                rnum[rcount++] = c;  // добавляем символ в rnum
-            }
-        }
-    }
-
-
-    // если последняя строка не закончилась \n, всё равно вызываем execute
-    if (rcount > 0) {
-        strings++;
-        rnum[rcount] = '\0';
-        char *cmd;
-        char *args;
-        split_command(rnum, &cmd, &args);
-        command comm;
-        comm.cmd = cmd;
-        comm.args = args;
-        comm.runner = 2;
-        execute_command(comm);
-        rcount = 0;
-    }
-    char buf[5];
-    wsf("ss", "\nExecuting finished in string ", int_to_str(strings, buf, sizeof(buf)));
 }
 
 static char empty_args_buf[1] = {0};
@@ -251,11 +216,12 @@ extern "C" void isr_handler(interrupt_frame *frame) {
     char full2[96] = {0};
     stradd(full2, full, exc_name((int)frame->int_no));
  
-    Cpanic(full2);
+    Cpanic_exc(frame, full2);
 }
  
 void idt_init(void) {
     // Сначала всё обнуляем
+    asm volatile("cli");
     for (int i = 0; i < 256; i++) idt_set((u8)i, 0);
 
     // Исключения 0–31
@@ -286,9 +252,9 @@ void idt_init(void) {
 
     // Ставим обработчик таймера (IRQ0 → вектор 32)
     idt_set(32, (u32)irq0);
+    idt_set(33, (u32)irq1);
 
-    // Размаскировать только IRQ0
-    outb(0x21, 0xFE);   // 11111110
+    outb(0x21, 0xFC);   // 11111100: IRQ0 и IRQ1
     outb(0xA1, 0xFF);
 
     // ЗАГРУЖАЕМ IDT В ПРОЦЕССОР
@@ -297,7 +263,10 @@ void idt_init(void) {
     idtr[0] = 256 * 8 - 1;
     idtr[1] = (u16)(idt_base & 0xFFFF);
     idtr[2] = (u16)((idt_base >> 16) & 0xFFFF);
+    idtp.limit = 256 * 8 - 1;
+    idtp.base = idt_base;
     asm volatile("lidt %0" : : "m"(idtr));
+    asm volatile("sti");
 }
 
 extern "C" void irq_handler(interrupt_frame *frame) {
@@ -307,30 +276,21 @@ extern "C" void irq_handler(interrupt_frame *frame) {
     }
     outb(0x20, 0x20);
 
-    // 2. Если сработал таймер (IRQ0 = прерывание 32)
-    if (frame->int_no == 32) {
-        thread_tick();
-    }
+    if (frame->int_no == 32) thread_tick();
+    if (frame->int_no == 33) kbd_irq();
 }
 
 void scan_pci(void) {
     for(int bus=0; bus<256; bus++) 
     for(int slot=0; slot<32; slot++) 
     for(int func=0; func<8; func++) {
-
         u32 vendor = pci_read(bus,slot,func,0);
-
         if((vendor & 0xFFFF) != 0xFFFF) {
-
             u32 classreg = pci_read(bus,slot,func,0x08);
-
             u8 devclass = classreg >> 24;
             u8 subclass = (classreg >> 16) & 0xFF;
-
             u16 vendor_id = vendor & 0xFFFF;
-            //u16 device_id = (vendor >> 16) & 0xFFFF;
 
-            //char buf[8]; // f*ck buffers
             wsf("sdsdsdsdsdsd", "\nBUS:", bus,
                                 " SLOT:", slot, 
                                 " FUNC:", func,
@@ -342,40 +302,27 @@ void scan_pci(void) {
     }
 }
 
-void execute(void) {
-    num[count - 1] = '\0';
+void execute(u8 termina) {
+    terminals[termina].num[terminals[termina].count - 1] = '\0';
 
     char* cmd;
     char* args;
 
-    split_command(num, &cmd, &args);
+    split_command(terminals[termina].num, &cmd, &args);
     command comm;
     comm.cmd = cmd;
     comm.args = args;
     comm.runner = 1;
-    execute_command(comm);
-}
-
-/*
-void read_sector(u64 lba) {
-    disk_read_lba((u32)lba, sector_buffer);
-}
-*/
-
-void write_sector(u32 lba) {
-    disk_write_lba(lba, sector_buffer);
+    execute_command(comm, termina);
 }
 
 void compile_script(u32 src, u32 dst);
-void run_compiled(u32 mark);
+void run_compiled(u32 mark, u8 termina);
 
 #include "commands.inc"
+#include "asmcmds.inc"
 // f*ck preprocesor
 
-// compile_script: транслирует текстовый скрипт из файла src в компактный байткод
-// в файле dst. Формат: [u8 command_index][null-terminated args] ... [0xFF]
-// 0xFF в конце - явный маркер конца байткода (без него нули в хвосте последней
-// части исполнялись бы как команда с индексом 0, то есть cls).
 void compile_script(u32 src, u32 dst) {
     static u8 script_buffer[MAX_PARTS * PART_SIZE];
     static u8 dst_buffer[MAX_PARTS * PART_SIZE];
@@ -392,7 +339,7 @@ void compile_script(u32 src, u32 dst) {
     if (parts > MAX_PARTS) parts = MAX_PARTS;
     u32 total_bytes = parts * PART_SIZE;
 
-    u32 ncommands = sizeof(commands) / sizeof(commands[0]);
+    u32 ncommands = sizeof(asmcmds) / sizeof(asmcmds[0]);
 
     for (; (u32)i < total_bytes; i++) {
         if (!(i % PART_SIZE)) readFilePart(src, i / PART_SIZE, &script_buffer[i]);
@@ -410,7 +357,7 @@ void compile_script(u32 src, u32 dst) {
 
             int command = -1;   // -1 = "не найдено", вместо 0 (индекс валидной команды cls!)
             for (u32 k = 0; k < ncommands; k++) {
-                if (!strcmp(cmd, commands[k].name)) { command = (int)k; break; }
+                if (!strcmp(cmd, asmcmds[k].name)) { command = (int)k; break; }
             }
 
             if (command < 0) {
@@ -478,17 +425,10 @@ void compile_script(u32 src, u32 dst) {
     wsf("ss", "\nCompilation finished in string ", int_to_str(strings, buf, sizeof(buf)));
 }
 
-// run_compiled: исполняет байткод, произведённый compile_script.
-// Формат: [u8 command_index][null-terminated args] повторяется до конца буфера
-// (нулевой байт command_index при отсутствии дальнейших данных завершает выполнение,
-// поскольку commands[0]="cls" — валидная команда, конец распознаём по факту того,
-// что за пределами реально записанных байт dst_buffer заполнен нулями, а
-// "command_index=0 с пустой args" на THE VERY LAST iteration неотличим от cls;
-// поэтому явно передаём длину байткода, а не полагаемся на сентинел).
-void run_compiled(u32 mark) {
+void run_compiled(u32 mark, u8 termina) {
     static u8 buf[MAX_PARTS * PART_SIZE];
     memset(buf, 0xFF, MAX_PARTS * PART_SIZE);   // непрочитанный хвост = "конец байткода"
-    u32 ncommands = sizeof(commands) / sizeof(commands[0]);
+    u32 ncommands = sizeof(asmcmds) / sizeof(asmcmds[0]);
 
     u32 parts = count_sectors(mark);
     if (parts > MAX_PARTS) parts = MAX_PARTS;
@@ -499,53 +439,73 @@ void run_compiled(u32 mark) {
 
     u32 total_bytes = parts * PART_SIZE;
 
-    u32 pos = 0;
-    while (pos < total_bytes) {
-        u8 command = buf[pos];
-        if (command == 0xFF) break;      // маркер конца байткода
-        pos++;
-        if (pos >= total_bytes) break;
+    u8 *memory = nullptr;
+    u16 mem_size = 0;
 
-        char *args = (char*)&buf[pos];
-        u32 arglen = 0;
-        while (pos + arglen < total_bytes && buf[pos + arglen] != 0) arglen++;
-        pos += arglen;
-        if (pos < total_bytes) pos++; // пропускаем сам '\0'
+	u32 ip = 0;
 
-        if (command >= ncommands) {
-            wsf("sd", "\nRuntime error: invalid command index ", (int)command);
-            return;
-        }
+	while (ip < total_bytes) {
+		u8 command = buf[ip];
+		if (command == 0xFF) break;      // маркер конца байткода
+		ip++;
+		if (ip >= total_bytes) break;
 
-        cmd_args a = get_args(args);
-        cmd_ret r = commands[command].func_ptr(a);
-        if (r.errorcode) wsf("cdcs", '[', r.errorcode, ']', r.error);
-    }
+		char *args = (char*)&buf[ip];
+		u32 arglen = 0;
+		while (ip + arglen < total_bytes && buf[ip + arglen] != 0) arglen++;
+		ip += arglen;
+		if (ip < total_bytes) ip++; // пропускаем сам '\0'
+
+		if (command >= ncommands) {
+			terminals[termina].wsf("sd", "\nProgram finished with runtime error. Invalid command index: ", (int)command);
+			return;
+		}
+
+		cmd_args a = get_args(args);
+		cmd_ret r = asmcmds[command].func_ptr(a, termina, &memory, &mem_size, &ip);
+		if (r.errorcode) {
+			terminals[termina].wsf("sdssss", "\nProgram exited with exit code ", r.errorcode, ". Error: ", r.error, ". Command: ", asmcmds[command].name);
+            delete memory;
+			return;
+		}
+
+		// Команда могла изменить ip - проверяем, что прыжок остался внутри программы.
+		// ip == total_bytes допустим: это "прыгнули на конец", цикл просто завершится.
+		if (ip > total_bytes) {
+			terminals[termina].wsf("sdss", "\nProgram finished with runtime error. Jump out of range: ", (int)ip, ". Command: ", asmcmds[command].name);
+            delete memory;
+			return;
+		}
+	}
+    delete memory; // Программа успешно вышла
 }
 
-void execute_command(command comm) {
+void execute_command(command comm, u8 termina) {
     int i = 0;
     u8 found = 0;
     for(; (u64)i < sizeof(commands) / sizeof(run_cmd); i++) if(strcmp(commands[i].name, comm.cmd) == 0) {
         cmd_args a = get_args(comm.args);
-        cmd_ret r = commands[i].func_ptr(a);
-        if(r.errorcode) wsf("\ncdcs", '[', r.errorcode, ']', r.error);
+        cmd_ret r = commands[i].func_ptr(a, termina);
+        if(r.errorcode) terminals[termina].wsf("\ncdcs", '[', r.errorcode, ']', r.error);
         found = 1;
         break;
     }
 
     if (!found) {
-        u32 f = findFile(comm.cmd);
+        char cmd[256] = {0}; 
+        stradd(cmd, terminals[termina].path, comm.cmd);
+        stradd(cmd, cmd, ".exe");
+        u32 f = findFile(cmd);
         if(f) {
-            run_compiled(f);
+            run_compiled(f, termina);
         } else {
-            put_char(newline);
-            write_string("incorrect command");
+            terminals[termina].put_char(newline);
+            terminals[termina].write_string("incorrect command");
         }
     }
 
-    count = 0;
-    for(int j = 0; j < 15; j++) num[j] = 0;
+    terminals[termina].count = 0;
+    for(int j = 0; j < CMD_BUFFER_SIZE; j++) terminals[termina].num[j] = 0;
 }
 
 void kinit(void) {
@@ -555,7 +515,16 @@ void kinit(void) {
     core_state++;
     disk_init();
     core_state++;
-    init_fs();
+    u64 checksum = 0;
+    for(int i = 1; i < 199; i++) {
+        u8 a[512];
+        disk_read_lba(i, a);
+        for(int k = 0; k < 512; k++) checksum += a[k];
+        checksum = checksum % 512;
+    }
+    core_state++;
+    init_fs(); 
+    asm volatile("sti");
     if(!inited) {
         write_string("MAT not formatted, format? (y/n)");
         char choi = choice("nyNY");
@@ -564,38 +533,52 @@ void kinit(void) {
             write_string("\ndrive label:");
             format(get_string(name, NO_TERM, 16, 0b101));
             clear_screen();
+            u32 m = createFile("/krnl/checksum");
+            u8 a[PART_SIZE] = {};
+            int_to_str(checksum, (char *)a, PART_SIZE);
+            setFile(m, 0, a);
         }
+    } else {
+        u8 a[PART_SIZE] = {0};
+        if (!readFilePart(findFile("/krnl/checksum"), 0, a)) {
+            u32 m = createFile("/krnl/checksum");
+            int_to_str(checksum, (char *)a, PART_SIZE);
+            setFile(m, 0, a);
+        }
+        u16 cheksum = str_to_int((const char *) a);
+        if (cheksum != checksum) Cpanic("Incorrect kernel checksum");
     }
     core_state++;
     s16 t_utc = settings_read(0);
     if(t_utc != -1) utc = t_utc;
+    ser_init();
     core_state++;
-
     write_string("greenOS bootloader\npress any key to boot");
     core_state++;
     wait_keypress();
     clear_screen();
     VGA_COLOR = 0x02;
-    for(u8 i = 0; i < (sizeof(terminals) / sizeof(terminal)); i++) thread_create(kmain, i);
+    for(u8 i = 0; i < (sizeof(terminals) / sizeof(terminal)); i++) {
+        static char c[15]; // С запасом на разширение
+        process_create(sf(c, 15, "sd", "Terminal ", i), kmain, i);
+    }
     ser_putc('i');
-    // 1. Настраиваем таймер PIT (канал 0, генератор меандра Mode 3, ~100 Гц)
     u32 divisor = 1193180 / 100;
     outb(0x43, 0x36);                       // Канал 0, чтение/запись младший+старший байт, Mode 3
     outb(0x40, (u8)(divisor & 0xFF));       // Младший байт делителя
     outb(0x40, (u8)((divisor >> 8) & 0xFF));// Старший байт делителя
-    // 2. Перепроверяем маски PIC (открываем только IRQ0 = 11111110b)
-    outb(0x21, 0xFE);
+    outb(0x21, 0xFC);
     outb(0xA1, 0xFF);
-    // 3. Сбрасываем возможный зависший EOI в контроллере PIC
     outb(0x20, 0x20);
-    // 4. Разрешаем прерывания и уходим в kidle()
-    asm volatile("sti");
     ser_putc('j');
     core_state++;
 }
 
 void kmain(u8 term) {
     ser_putc('k');
+    char temp[64] = {0};
+    ser_puts(sf(temp, 64, "sdsd", "term:", term, "findFile", findFile("/startup.exe")));
+    if(!term && findFile("/startup.exe")) run_compiled(findFile("/startup.exe"), 0);
     terminals[term].write_string("greenOS\n>");
     automs = 1;
     for (;;) {
@@ -603,36 +586,42 @@ void kmain(u8 term) {
             thread_yield();
             continue; //thread_yield ыглядит нерабочим
         }
-        char c = read_key(1);
+        char c = read_key(1, term);
         if (c == '\b') {
-            if (count > 0) {
-                count--;
-                num[count] = 0;
+            if (terminals[term].count > 0) {
+                terminals[term].count--;
+                terminals[term].num[terminals[term].count] = 0;
                 terminals[term].del_symbol();
             }
             continue;
         }
-        num[count] = c;
-        count++;
+        terminals[term].num[terminals[term].count] = c;
+        terminals[term].count++;
         if (c == 9) {
-            count--;
+            terminals[term].count--;
             for (int i = 0; i < tab_len; i++) {
-                num[count] = ' ';
-                count++;
+                terminals[term].num[terminals[term].count] = ' ';
+                terminals[term].count++;
                 terminals[term].put_char(' ');
             }
             continue;
         }
-        if (c == 10) execute();
+        if (c == 10) execute(term);
         if (c != 8 && c != 9) terminals[term].put_char(c);
         if (c == 10) terminals[term].put_char('>');
     }
 }
 
 void kidle(void) {
-    ser_putc('l');
     while(true) {
+        // накопился вывод в serial - ставим сисколл сброса
+        ser_flush(0);
+        // системные вызовы выполняются здесь
+        syscalls_run();
 
+        // idle
+        thread_yield();
+        asm volatile("hlt");
     }
 }
 
@@ -640,7 +629,7 @@ extern "C" __attribute__((section(".text.start")))
 void _start(void) {
     clear_bss();
     idt_init();
-    __asm__ __volatile__(
+    asm volatile(
         ".intel_syntax noprefix\n"
         "mov eax, cr0\n"
         "and eax, ~(1 << 2)\n"
@@ -654,9 +643,9 @@ void _start(void) {
     kinit();
     //kmain tis called in kinit
     kidle();
-    ser_putc('m');
+    ser_putc('S');
     Cpanic("Kernel process stopped working");
     for (;;) {
-        __asm__ __volatile__("cli; hlt");
+        asm volatile("cli; hlt");
     }
 }

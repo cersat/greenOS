@@ -7,6 +7,8 @@
 
 tramp:
     ; --- сюда прыгаем из 32-bit PM, CS=0x18 (16-bit code) ---
+    cli                      ; прерывания выключены на всё время BIOS-вызова
+                             ; (иначе IRQ попадёт в реальную IVT и клавиатура зависнет)
     mov ax, 0x20            ; DATA16_SEL
     mov ds, ax
     mov es, ax
@@ -14,6 +16,14 @@ tramp:
     mov gs, ax
     mov ss, ax
     mov esp, 0x7000          ; стек внутри 64K лимита 16-битного сегмента
+
+    ; замаскировать все IRQ на ведущем PIC (запомнить прежнюю маску в [0x500E]):
+    ; даже если BIOS сам включит прерывания внутри int 13h, они не придут,
+    ; а пришедшие за это время будут доставлены уже после возврата в PM
+    in al, 0x21
+    mov [0x500E], al
+    mov al, 0xFF
+    out 0x21, al
 
     mov eax, cr0
     and al, 0xFE             ; PE=0 -> real mode
@@ -30,7 +40,6 @@ real:
     mov sp, 0x7000
 
     lidt [rm_idtr]           ; вернуть реальную IVT (BIOS её ждёт)
-    sti
 
     mov ah, [0x500A]          ; команда: 0x42 read / 0x43 write
     xor al, al
@@ -42,6 +51,9 @@ real:
     setc al
     mov [0x500D], al          ; флаг carry (ошибка)
     cli
+
+    mov al, [0x500E]          ; вернуть маску PIC, какой она была до вызова
+    out 0x21, al
 
     ; --- восстановить НАШУ GDT (BIOS её затоптала) ---
     xor ax, ax

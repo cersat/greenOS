@@ -110,7 +110,50 @@ void __cxa_pure_virtual(void) {
 // регистрировать их незачем
 int __cxa_atexit(void (*)(void *), void *, void *) { return 0; }
 
-}
 
 // дескриптор модуля для __cxa_atexit (переменная, манглинг ей не грозит)
 void *__dso_handle = 0;
+
+/* ---------- 64 битное умножение и деление ---------- */
+
+u64 __udivmoddi4(u64 num, u64 den, u64* rem_p) {
+    u64 quot = 0;
+    u64 qbit = 1;
+
+    if (den == 0) {
+        return 0; // Or trigger your kernel panic / divide-by-zero handler
+    }
+
+    // Left-align divisor with numerator
+    while ((s64)den >= 0) {
+        den <<= 1;
+        qbit <<= 1;
+    }
+
+    while (qbit) {
+        if (den <= num) {
+            num -= den;
+            quot += qbit;
+        }
+        den >>= 1;
+        qbit >>= 1;
+    }
+
+    if (rem_p) {
+        *rem_p = num;
+    }
+
+    return quot;
+}
+
+u64 __udivdi3(u64 num, u64 den) {
+    return __udivmoddi4(num, den, nullptr);
+}
+
+u64 __umoddi3(u64 num, u64 den) {
+    u64 rem = 0;
+    __udivmoddi4(num, den, &rem);
+    return rem;
+}
+
+}

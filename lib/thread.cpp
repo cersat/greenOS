@@ -10,10 +10,24 @@ struct TCB {
     int  priority;       // ≥ 1
     u32  remaining;      // оставшийся квант в тиках
     TCB *next;
+    u8   id;             // короткий номер потока (0 - main_tcb)
 };
 
-static TCB main_tcb = {0, 0, 0, 0, 1, THREAD_BASE_QUANTUM, &main_tcb};
+static TCB main_tcb = {0, 0, 0, 0, 1, THREAD_BASE_QUANTUM, &main_tcb, 0};
 static TCB *current = &main_tcb;
+static u8 next_id = 1;   // следующий свободный номер; после 255 нумерация идёт по кругу (0 пропускается)
+
+// Вызывается, когда поток заканчивается (return, thread_exit, thread_kill_id).
+static void (*exit_hook)(u8 id) = 0;
+
+static inline u32 irq_off(void) {
+    u32 flags;
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+static inline void irq_back(u32 flags) {
+    __asm__ __volatile__("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+}
 
 // Удаляет подряд идущих мёртвых потоков сразу после from.
 // Возвращает первый живой узел после from (или сам from).
@@ -47,6 +61,8 @@ thread_id thread_spawn(IClosure *closure, u32 stack_size, int priority) {
     t->dead       = 0;
     t->priority   = priority;
     t->remaining  = (u32)priority * THREAD_BASE_QUANTUM;
+    t->id         = next_id++;
+    if (!next_id) next_id = 1;
 
     // Поддельный начальный кадр (см. thread_switch.asm)
     u32 *sp = (u32 *)(stack + stack_size);
@@ -63,6 +79,59 @@ thread_id thread_spawn(IClosure *closure, u32 stack_size, int priority) {
     return t;
 }
 
+thread_id thread_self(void) {
+    return current;
+}
+
+u8 thread_self_id(void) {
+    return current->id;
+}
+
+void thread_set_exit_hook(void (*hook)(u8 id)) {
+    exit_hook = hook;
+}
+
+u8 thread_id_of(thread_id t) {
+    return t ? t->id : 0;
+}
+
+// Живой поток по номеру или 0. Номера не уникальны после 255 созданных потоков.
+thread_id thread_by_id(u8 id) {
+    u32 flags = irq_off();
+    TCB *p = &main_tcb;
+    do {
+        if (!p->dead && p->id == id) {
+            irq_back(flags);
+            return p;
+        }
+        p = p->next;
+    } while (p != &main_tcb);
+    irq_back(flags);
+    return 0;
+}
+
+// Убить поток по номеру. 0 - убит, 1 - такого живого потока нет, 2 - это main (бессмертный).
+// Если убиваете себя, функция не вернётся.
+u8 thread_kill_id(u8 id) {
+    u32 flags = irq_off();
+    thread_id t = thread_by_id(id);
+    if (!t) {
+        irq_back(flags);
+        return 1;
+    }
+    if (t == &main_tcb) {
+        irq_back(flags);
+        return 2;
+    }
+    if (t == current) thread_exit();   // не вернётся
+    if (exit_hook) exit_hook(t->id);
+    delete t->closure;
+    t->closure = 0;
+    t->dead = 1;                       // стек и TCB освободит reap_and_find_next
+    irq_back(flags);
+    return 0;
+}
+
 void thread_yield(void) {
     u32 flags;
     __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
@@ -74,6 +143,7 @@ void thread_yield(void) {
 
 void thread_exit(void) {
     TCB *self = current;
+    if (exit_hook) exit_hook(self->id);
     delete self->closure;
     self->closure = 0;
     self->dead = 1;

@@ -27,13 +27,19 @@ typedef struct {
 } cmd_args;
 
 typedef struct {
-    cmd_ret (*func_ptr)(cmd_args);
+    cmd_ret (*func_ptr)(cmd_args, u8);
     const char name[32];
 } run_cmd;
+
+typedef struct {
+    cmd_ret (*func_ptr)(cmd_args, u8, u8**, u16*, u32*);
+    const char name[32];
+} asm_cmd;
 
 char *parse_vars(char *str, char **var_names, char **var_values, u32 var_count);
 cmd_args get_args(char *str_args);
 char *get_arg_p(cmd_args *args, u8 num);
+u32 get_address(u8 **memory, u16 size, char *temp);
 #define get_arg(a, n) get_arg_p(&(a), (n))
 
 #endif

@@ -1,6 +1,6 @@
 #include "in-out.h"
 
-u32 osc = 16777183; 
+u32 osc = 16777183; // do NOT.
 
 u32 pci_read(u16 bus, u8 slot, u8 func, u8 offset) {
     u32 address = 0x80000000 | (bus << 16) | (slot << 11) | (func << 8) | (offset & 0xFC);

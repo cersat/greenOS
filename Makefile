@@ -4,6 +4,13 @@
 #   make get      - собрать, обновить disk.img и os-image.bin (без запуска чего-либо)
 #   make run      - собрать, обновить disk.img, запустить QEMU
 #
+# get, run и debug перед этим кладут в MAT на disk.img файл KERNEL_SUM_NAME со
+# строкой - суммой секторов ядра (scripts/sectors_sum.py), через scripts/matadd.py.
+# Туда же кладутся все файлы из папки insertfs/ с путём относительно неё
+# (insertfs/programs/notepad.scr -> /programs/notepad.scr), существующие заменяются.
+# Если MAT на disk.img ещё не отформатирован, шаг пропускается (диск форматирует
+# сама greenOS при первой загрузке, сумма и файлы запишутся при следующем запуске).
+#
 # Make сам вызывает /bin/sh для каждого рецепта, независимо от того, какой
 # интерактивный шелл (fish, bash, что угодно) используется в терминале -
 # SHELL ниже явно фиксирует bash, так что поведение гарантированно одинаковое
@@ -24,6 +31,9 @@ OBJCOPY ?= objcopy
 LDFLAGS := -m elf_i386 -z noexecstack
 
 CACHE_DIR := .build_cache
+
+# Как файл с суммой ядра называется внутри MAT
+KERNEL_SUM_NAME := /krnl/checksum
 
 # -fno-exceptions -fno-rtti      : в ядре нет рантайма для исключений и RTTI
 # -fno-threadsafe-statics        : статические переменные без guard-функций (нет потоков)
@@ -184,6 +194,21 @@ update-disk: build
 	dd if=kernel.bin of=disk.img bs=512 seek=1 conv=notrunc status=none
 	echo "Updated disk.img"
 
+	# Сумма секторов ядра -> строка в MAT (сектор 199 - заголовок MAT, tr убирает
+	# нулевые байты, чтобы bash не ругался на неотформатированный диск)
+	if [ "$$(dd if=disk.img bs=1 skip=$$((199 * 512)) count=3 status=none | tr -d '\0')" == "MAT" ]; then
+	    printf '%s' "$$(python3 scripts/sectors_sum.py)" > "$(CACHE_DIR)/kernel.sum"
+	    python3 scripts/matadd.py -r file disk.img "$(CACHE_DIR)/kernel.sum" "$(KERNEL_SUM_NAME)"
+	    # Файлы из insertfs/ -> MAT с тем же путём (с / в начале)
+	    if [ -d insertfs ]; then
+	        while IFS= read -r -d '' f; do
+	            python3 scripts/matadd.py -r file disk.img "$$f" "/$${f#insertfs/}"
+	        done < <(find insertfs -type f -print0 | sort -z)
+	    fi
+	else
+	    echo "MAT на disk.img не отформатирован - сумма ядра и файлы из insertfs не записаны"
+	fi
+
 # ---------------------------------------------------------------------------
 # make create - аналог create.sh: os-image.bin
 # ---------------------------------------------------------------------------
@@ -211,7 +236,8 @@ get: update-disk
 run: update-disk
 	qemu-system-i386 \
 	  -drive format=raw,file=disk.img \
-	  -D qemu.log -monitor stdio -d int < /dev/tty
+	  -D qemu.log -monitor stdio -d int \
+	  -serial file:serial.log < /dev/tty
 	rm -f *.bin kernel.elf
 	echo "emulation ended"
 
@@ -219,7 +245,7 @@ debug: update-disk
 	qemu-system-i386 \
 	  -drive format=raw,file=disk.img \
 	  -D qemu.log -monitor stdio \
-	  -d int -s -S < /dev/tty
+	  -d int -s -S -serial file:serial.log < /dev/tty
 	rm -f *.bin kernel.elf
 	echo "emulation ended"
 

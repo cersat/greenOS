@@ -1,6 +1,7 @@
 #include "in-out.h"
 #include "video.h"
 #include "string.h"
+#include "debug.h"
 
 u8 automs = 0;
 u8 termin = 0;
@@ -8,11 +9,6 @@ volatile u8* VGA = (volatile u8*)0xB8000;
 
 u8 VGA_COLOR = 0x2;
 
-void ser_putc(char c) {
-	while(!(inb(0x3F9-1+5) & 0x20));
-	outb(0x3F8, (u8)c);
-}
-static u8 ser_ready = 0;
 
 void terminal::move_cursor() {
 	if (number != termin) return;
@@ -115,11 +111,6 @@ void terminal::put_char_color(char c, int color) {
 }
 
 void terminal::put_char(char c) {
-	if(!ser_ready){
-		outb(0x3F8+1,0x00); outb(0x3F8+3,0x80); outb(0x3F8+0,0x03);
-		outb(0x3F8+1,0x00); outb(0x3F8+3,0x03); outb(0x3F8+2,0xC7); outb(0x3F8+4,0x0B);
-		ser_ready = 1;
-	}
 	ser_putc(c);
 
 	if (c == '\n') {
@@ -195,7 +186,7 @@ void terminal::write_string(const char* s) {
 
 void terminal::write_string_point(const char* s, int *x, int y) {
 	while (*s) {
-		set_char(*x++, y, *s++);
+		set_char((*x)++, y, *s++);
 	}
 }
 

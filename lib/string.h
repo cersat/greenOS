@@ -43,4 +43,6 @@ char *cut(char *str, const char *needle);
 u32 strlen(const char *s);
 char *stradd(char *buffer, const char *str, const char *str2);
 
+char *sf(char *out, u32 size, const char *fmt, ...);
+
 #endif
