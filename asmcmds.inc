@@ -3,11 +3,11 @@
 #include "lib/video.h"
 #include "lib/keyboard.h"
 #include "lib/string.h"
-#include "lib/disk.h"
 #include "lib/fs.h"
 #include "lib/settings.h"
 #include "lib/command.h"
 #include "lib/thread.h"
+#include "lib/process.h"
 
 extern int read_select;
 extern u8 sector_buffer[PART_SIZE];
@@ -25,7 +25,6 @@ void rtc_wait(void);
 u8 rtc_read(u8 reg);
 #endif
 
-// Проверка числа аргументов и адреса (память программы - *memory, размер - *mem_size)
 #define NEED(n)      do { if(args.amount < (n)) RET_ERRCODE(3, "Insufficient arguments"); } while(0)
 #define CHECK_ADDR(a) do { if(!*memory || (a) >= *mem_size) RET_ERRCODE(1, "Address out of range"); } while(0)
 #define ARG(n)       get_address(memory, *mem_size, get_arg(args, (n)))
@@ -49,9 +48,18 @@ cmd_ret cmd_setch(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
 	NEED(3);
 	u16 x = ARG(0) % 80;
 	u16 y = ARG(1) % 25;
-	u32 c = ARG(2);
-	CHECK_ADDR(c);
-	terminals[termin].set_char(x, y, (*memory)[c]);
+	u8 c  = ARG(2);
+	terminals[termin].set_char(x, y, c);
+	return ret;
+}
+
+cmd_ret cmd_setcol(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(3);
+	u16 x = ARG(0) % 80;
+	u16 y = ARG(1) % 25;
+	u16 c = ARG(2);
+	terminals[termin].set_color(x, y, c);
 	return ret;
 }
 
@@ -105,7 +113,6 @@ cmd_ret cmd_jne(cmd_args args, u8, u8 **memory, u16 *mem_size, u32* ip) {
 	return ret;
 }
 
-// add/sub/mul/div: <a> <b> <куда>. Ячейка - байт, результат должен в него влезать
 cmd_ret cmd_add(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
 	NEED(3);
@@ -172,7 +179,17 @@ cmd_ret cmd_dec(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-// sets <куда> <строка>: копирует строку вместе с нулём в память программы
+cmd_ret cmd_putc(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(3);
+	u8 x = ARG(0) % 80;
+	u8 y = ARG(1) % 25;
+	u32 a = ARG(2);
+	CHECK_ADDR(a);
+	while(x < 80 && a < *mem_size && (*memory)[a]) terminals[termin].set_char(x++, y, (*memory)[a++]);
+	return ret;
+}
+
 cmd_ret cmd_sets(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
 	NEED(2);
@@ -185,6 +202,112 @@ cmd_ret cmd_sets(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
+cmd_ret cmd_fopen(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(2);
+	u32 name = ARG(0);
+	u32 dst  = ARG(1);
+	CHECK_ADDR(name);
+	CHECK_ADDR(dst);
+	if(dst + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
+	if(!inited) RET_ERRCODE(6, "Disk not initialised");
+	u32 end = name;
+	while(end < *mem_size && (*memory)[end]) end++;
+	if(end == name || end == *mem_size) RET_ERRCODE(5, "Wrong file name");
+	u32 mark = findFile((const char*)&(*memory)[name]);
+	memcpy(&(*memory)[dst], &mark, 4);
+	return ret;
+}
+
+cmd_ret cmd_fnew(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32 *ip) {
+	cmd_ret ret = cmd_fopen(args, termin, memory, mem_size, ip);
+	if(ret.errorcode) return ret;
+	u32 name = ARG(0);
+	u32 dst  = ARG(1);
+	u32 mark;
+	memcpy(&mark, &(*memory)[dst], 4);
+	if(mark) return ret;
+	mark = createFile((const char*)&(*memory)[name]);
+	if(!mark) RET_ERRCODE(2, "Cannot create file");
+	memcpy(&(*memory)[dst], &mark, 4);
+	return ret;
+}
+
+cmd_ret cmd_fread(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(3);
+	u32 m    = ARG(0);
+	u32 part = ARG(1);
+	u32 a    = ARG(2);
+	CHECK_ADDR(m);
+	CHECK_ADDR(a);
+	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
+	u32 mark;
+	memcpy(&mark, &(*memory)[m], 4);
+	if(!mark) RET_ERRCODE(4, "File not opened");
+	if(part >= MAX_PARTS) RET_ERRCODE(1, "Wrong part");
+
+	u8 buf[PART_SIZE] = {};
+	readFilePart(mark, part, buf);   // части нет - буфер остаётся нулевым
+	u32 n = *mem_size - a;
+	if(n > PART_SIZE) n = PART_SIZE;
+	memcpy(&(*memory)[a], buf, n);
+	return ret;
+}
+
+cmd_ret cmd_fwrite(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(3);
+	u32 m    = ARG(0);
+	u32 part = ARG(1);
+	u32 a    = ARG(2);
+	CHECK_ADDR(m);
+	CHECK_ADDR(a);
+	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
+	u32 mark;
+	memcpy(&mark, &(*memory)[m], 4);
+	if(!mark) RET_ERRCODE(4, "File not opened");
+	if(part >= MAX_PARTS) RET_ERRCODE(1, "Wrong part");
+
+	u8 buf[PART_SIZE] = {};
+	u32 n = *mem_size - a;
+	if(n > PART_SIZE) n = PART_SIZE;
+	memcpy(buf, &(*memory)[a], n);
+	setFile(mark, part, buf);
+	return ret;
+}
+
+cmd_ret cmd_fsize(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(2);
+	u32 m   = ARG(0);
+	u32 dst = ARG(1);
+	CHECK_ADDR(m);
+	CHECK_ADDR(dst);
+	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
+	u32 mark;
+	memcpy(&mark, &(*memory)[m], 4);
+	if(!mark) RET_ERRCODE(4, "File not opened");
+	u32 n = count_sectors(mark);
+	(*memory)[dst] = n > 255 ? 255 : n;
+	return ret;
+}
+
+cmd_ret cmd_fdel(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	NEED(1);
+	u32 m = ARG(0);
+	CHECK_ADDR(m);
+	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
+	u32 mark;
+	memcpy(&mark, &(*memory)[m], 4);
+	if(!mark) RET_ERRCODE(4, "File not opened");
+	deleteFile(mark);
+	memset(&(*memory)[m], 0, 4);
+	if((u32)read_select == mark) read_select = 0;
+	return ret;
+}
+
 #undef ARG
 #undef CHECK_ADDR
 #undef NEED
@@ -192,6 +315,7 @@ cmd_ret cmd_sets(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 const asm_cmd asmcmds[] = {
 	COMMAND(alloc),
 	COMMAND(setch),
+	COMMAND(setcol),
 	COMMAND(in),
 	COMMAND(set),
 	COMMAND(jmp),
@@ -203,5 +327,12 @@ const asm_cmd asmcmds[] = {
 	COMMAND(div),
 	COMMAND(inc),
 	COMMAND(dec),
+	COMMAND(putc),
 	COMMAND(sets),
+	COMMAND(fopen),
+	COMMAND(fnew),
+	COMMAND(fread),
+	COMMAND(fwrite),
+	COMMAND(fsize),
+	COMMAND(fdel),
 };

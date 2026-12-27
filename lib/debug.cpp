@@ -71,3 +71,11 @@ void ser_flush(u8 terminal) {
 	syscall call = {SYS_SERIAL_FLUSH, terminal, 0, nullptr};
 	if(make_syscall(call)) flush_queued = 0;   // очередь полна - попробуем в следующий раз
 }
+
+u8 if_debug(void) {
+#ifdef DEBUG
+	return true;
+#else
+	return false;
+#endif
+}

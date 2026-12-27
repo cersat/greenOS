@@ -3,12 +3,12 @@
 #include "lib/video.h"
 #include "lib/keyboard.h"
 #include "lib/string.h"
-#include "lib/disk.h"
 #include "lib/fs.h"
 #include "lib/settings.h"
 #include "lib/command.h"
 #include "lib/thread.h"
 #include "lib/process.h"
+#include "lib/HAL/hal.h"
 
 extern int read_select;
 extern u8 sector_buffer[PART_SIZE];
@@ -22,6 +22,7 @@ void scan_pci(void);
 void Cpanic(char *err);
 void delay(unsigned int ms);
 void rtc_wait(void);
+void compile_script(u32 src, u32 dst);
 u8 rtc_read(u8 reg);
 #endif
 
@@ -415,14 +416,13 @@ cmd_ret cmd_termin(cmd_args args, u8 termin_) {
         terminals[termin_].wsf("cd", newline, termin);
         return ret;
 	}
-    int trm = str_to_int(get_arg(args, 0));
-    if(trm < 0 || trm > 9) {
+    u8 trm = str_to_int(get_arg(args, 0));
+    if(trm > 9) {
 		RET_ERRCODE(1, "Invalid terminal");
     }
     else {
-        termin = trm;
-        terminals[termin].copy_screen((char*)VGA);
-        terminals[termin].move_cursor();
+        syscall call = {SYS_SWITCH_TERMINAL, trm, thread_self_id(), terminal_arg(5)};
+        make_syscall(call);
     }
 	return ret;
 }
@@ -434,7 +434,7 @@ cmd_ret cmd_cd(cmd_args args, u8 termin) {
 		RET_ERRCODE(1, "Insufficient arguments");
 	}
 
-    memcpy(terminals[termin].path, get_arg(args, 0), strlen(get_arg(args, 0)));
+    memcpy(terminals[termin].path, get_arg(args, 0), strlen(get_arg(args, 0)) + 1); // +1 чтобы скопировался \0 на конце
 	return ret;
 }
 

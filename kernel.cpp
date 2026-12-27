@@ -1,7 +1,6 @@
 #include "lib/in-out.h"
 #include "lib/keyboard.h"
 #include "lib/video.h"
-#include "lib/disk.h"
 #include "lib/string.h"
 #include "lib/fs.h"
 #include "lib/command.h"
@@ -11,6 +10,7 @@
 #include "lib/debug.h"
 #include "lib/syscalls.h"
 #include "lib/process.h"
+#include "lib/HAL/hal.h"
 
 // Символы на стыке с ассемблером (isr.s) - без манглинга имён
 extern "C" {
@@ -63,8 +63,13 @@ int core_state = 0;
 static void delay(unsigned int ms);
 extern void split_command(char* input, char** cmd, char** args);
 
+void Cissue(const char *err) {
+    terminals[termin].wsf("\nss\n", "[ISSUE] ", err);
+}
+
 void Cpanic(const char *err) __attribute__((noreturn));
 void Cpanic(const char *err) {
+    cli();
     VGA_COLOR = 0x4F;
     clear_screen();
     wsf("sdsss", "                                  Kernel panic\n\n\n"
@@ -73,7 +78,12 @@ void Cpanic(const char *err) {
         "\npress any key to reboot");
     
     ser_flush_now();   // kidle уже не работает - сбрасываем serial напрямую
-    wait_keypress();
+	u8 old = inb(0x60);
+	for(;;) {
+		u8 c = inb(0x60);
+		if(c != old && !(c & 0x80)) break;
+		old = c;
+	}
     outb(0x64, 0xFE);
     while(1);
 }
@@ -81,17 +91,16 @@ void Cpanic(const char *err) {
 void Cpanic_exc(interrupt_frame *frame, const char *err) __attribute__((noreturn));
 void Cpanic_exc(interrupt_frame *frame, const char *err) {
 	static char panic_buf[256];
-	Cpanic(sf(panic_buf, sizeof(panic_buf), "ssdsdsdsdsdsdsdsdsdsdsdsd", err,
-		"\nint_no=", frame->int_no,
-		" err_code=", frame->err_code,
+	Cpanic(sf(panic_buf, sizeof(panic_buf), "ssdsdsdsdsdsdsdsdsdsdsd", err,
+		"\nerr_code=", frame->err_code,
 		" ip=", frame->ip,
 		" flags=", frame->flags,
-		"\neax=", frame->eax,
-		" ebx=", frame->ebx,
+		" eax=", frame->eax,
+		"\nebx=", frame->ebx,
 		" ecx=", frame->ecx,
 		" edx=", frame->edx,
-		"\nesi=", frame->esi,
-		" edi=", frame->edi,
+		" esi=", frame->esi,
+		"\nedi=", frame->edi,
 		" ebp=", frame->ebp,
 		" esp=", (u32)(&frame->flags + 1)
 	));
@@ -203,20 +212,26 @@ static const char* exc_name(int n) {
         default: return "Unknown exception";
     }
 }
+
+constexpr u8 exc_critical(int n) {
+    if(n == 1 || n == 3 || n == 4) return 0;
+    return 1;
+}
  
 extern "C" void isr_handler(interrupt_frame *frame) {
     char buf[8];
     int_to_str((int)frame->int_no, buf, sizeof(buf));
  
     char bbuf[64] = {0};
-    stradd(bbuf, "Exception_", buf);
+    stradd(bbuf, "Exception ", buf);
  
     char full[96] = {0};
     stradd(full, bbuf, ": ");
     char full2[96] = {0};
     stradd(full2, full, exc_name((int)frame->int_no));
  
-    Cpanic_exc(frame, full2);
+    if(exc_critical((int)frame->int_no)) Cpanic_exc(frame, full2);
+    else Cissue(full2);
 }
  
 void idt_init(void) {
@@ -231,8 +246,7 @@ void idt_init(void) {
         isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23,
         isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
     };
-    for (int i = 0; i < 32; i++)
-        idt_set((u8)i, (u32)handlers[i]);
+    for (int i = 0; i < 32; i++) idt_set((u8)i, (u32)handlers[i]);
 
     // === Переназначение PIC ===
     // Master: IRQ0–7  → 32–39
@@ -513,10 +527,10 @@ void kinit(void) {
     clear_screen();
     init_terminals();
     core_state++;
-    disk_init();
+    if(disk_init()) Cissue("Cannot init disk");
     core_state++;
     u64 checksum = 0;
-    for(int i = 1; i < 199; i++) {
+    for(int i = 1; i < 299; i++) {
         u8 a[512];
         disk_read_lba(i, a);
         for(int k = 0; k < 512; k++) checksum += a[k];
@@ -614,9 +628,7 @@ void kmain(u8 term) {
 
 void kidle(void) {
     while(true) {
-        // накопился вывод в serial - ставим сисколл сброса
         ser_flush(0);
-        // системные вызовы выполняются здесь
         syscalls_run();
 
         // idle
@@ -639,9 +651,8 @@ void _start(void) {
         ".att_syntax prefix\n"
         ::: "eax"
     );
-    cxx_init();   // конструкторы глобальных объектов C++
+    cxx_init();
     kinit();
-    //kmain tis called in kinit
     kidle();
     ser_putc('S');
     Cpanic("Kernel process stopped working");

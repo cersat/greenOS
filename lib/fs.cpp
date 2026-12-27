@@ -1,18 +1,18 @@
 #include "fs.h"
-#include "disk.h"
+#include "HAL/hal.h"
 #include "in-out.h"
 #include "string.h"
 
-#define BITMAP_SECTOR    201    // где НАЧИНАЕТСЯ bitmap (фиксировано, с большим запасом от роста ядра)
+#define BITMAP_SECTOR    301    // где НАЧИНАЕТСЯ bitmap (фиксировано, с большим запасом от роста ядра)
 #define SLOTS_PER_SECTOR 127   // marks в одном list-секторе (508 байт) + 4 байта на "next"
 
-u32 disk_s = 199;
-u32 list_s = 200;    // корень единственного списка файлов (всегда фиксирован)
+u32 disk_s = 299;
+u32 list_s = 300;    // корень единственного списка файлов (всегда фиксирован)
 u8 inited = 0;
 char disk_name[16];
 u32 diskptr;
 u32 bitmap_sectors = 1;
-u32 data_start = 202;   // значение-заглушка до первого init_fs()/format(), синхронизировано с новым BITMAP_SECTOR=201
+u32 data_start = 302;   // значение-заглушка до первого init_fs()/format(), синхронизировано с новым BITMAP_SECTOR=301
 u32 data_sectors_total = 0;
 
 /* ---------- init / format ---------- */

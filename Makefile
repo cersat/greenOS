@@ -38,12 +38,13 @@ KERNEL_SUM_NAME := /krnl/checksum
 # -fno-exceptions -fno-rtti      : в ядре нет рантайма для исключений и RTTI
 # -fno-threadsafe-statics        : статические переменные без guard-функций (нет потоков)
 # -fno-asynchronous-unwind-tables: не плодить .eh_frame, которого нет в linker.ld
-CXXFLAGS := -std=gnu++17 -ffreestanding -m32 \
+CXXFLAGS := -std=gnu++20 -ffreestanding -m32 \
             -fno-exceptions -fno-rtti -fno-threadsafe-statics \
             -fno-stack-protector -fno-pic -fno-asynchronous-unwind-tables \
             -Wbuiltin-declaration-mismatch \
             -mgeneral-regs-only -mno-mmx \
-            -mno-sse -mno-sse2 -Wall -Wextra -Werror
+            -mno-sse -mno-sse2 -Wall -Wextra -Werror \
+			-Wno-volatile
 
 .PHONY: all create get run build update-disk clean
 
@@ -97,12 +98,12 @@ build:
 	# 1. Трамплин PM<->RM для BIOS INT13h - ассемблер, хешируем как есть
 	TRAMP_HASH_FILE="$(CACHE_DIR)/$$(hash_of tramp.asm).asm.md5"
 	TRAMP_CURRENT=$$(md5sum tramp.asm | cut -d' ' -f1)
-	if [ ! -f lib/tramp_blob.h ] || [ ! -f "$$TRAMP_HASH_FILE" ] || [ "$$(cat "$$TRAMP_HASH_FILE")" != "$$TRAMP_CURRENT" ]; then
+	if [ ! -f lib/HAL/tramp_blob.h ] || [ ! -f "$$TRAMP_HASH_FILE" ] || [ "$$(cat "$$TRAMP_HASH_FILE")" != "$$TRAMP_CURRENT" ]; then
 	    nasm -f bin tramp.asm -o tramp.bin
 	    python3 scripts/gen_tramp_blob.py
 	    rm -f tramp.bin
 	    echo "$$TRAMP_CURRENT" > "$$TRAMP_HASH_FILE"
-	    echo "tramp.asm compiled -> lib/tramp_blob.h regenerated"
+	    echo "tramp.asm compiled -> lib/HAL/tramp_blob.h regenerated"
 	    rebuilt=1
 	fi
 
@@ -119,8 +120,8 @@ build:
 	fi
 	obj_files+=("$$KERNEL_OBJ")
 
-	# 3. Компиляция файлов из lib/*.cpp (tramp_blob.h тоже учтён хешем disk.cpp)
-	for src in lib/*.cpp; do
+	# 3. Компиляция файлов из lib/ и её подпапок (tramp_blob.h тоже учтён хешем bios.cpp)
+	for src in lib/*.cpp lib/*/*.cpp; do
 	    flat_name="$${src//\//_}"
 	    obj="$(CACHE_DIR)/$${flat_name%.cpp}.o"
 	    if should_compile "$$src" "$$obj"; then
@@ -177,6 +178,10 @@ build:
 
 	kernel_size=$$(stat -c%s kernel.bin)
 	kernel_sectors=$$(( (kernel_size + 511) / 512 ))
+	if [ "$$kernel_sectors" -gt 298 ]; then
+	    echo "ядро не влезает до MAT: $$kernel_sectors секторов из 298"
+	    exit 1
+	fi
 
 	# 6. Сборка boot.asm - зависит от размера kernel.bin, кеш тут не подходит
 	nasm -f bin -d KERNEL_SECTORS=$${kernel_sectors} boot.asm -o boot.bin
@@ -194,9 +199,9 @@ update-disk: build
 	dd if=kernel.bin of=disk.img bs=512 seek=1 conv=notrunc status=none
 	echo "Updated disk.img"
 
-	# Сумма секторов ядра -> строка в MAT (сектор 199 - заголовок MAT, tr убирает
+	# Сумма секторов ядра -> строка в MAT (сектор 299 - заголовок MAT, tr убирает
 	# нулевые байты, чтобы bash не ругался на неотформатированный диск)
-	if [ "$$(dd if=disk.img bs=1 skip=$$((199 * 512)) count=3 status=none | tr -d '\0')" == "MAT" ]; then
+	if [ "$$(dd if=disk.img bs=1 skip=$$((299 * 512)) count=3 status=none | tr -d '\0')" == "MAT" ]; then
 	    printf '%s' "$$(python3 scripts/sectors_sum.py)" > "$(CACHE_DIR)/kernel.sum"
 	    python3 scripts/matadd.py -r file disk.img "$(CACHE_DIR)/kernel.sum" "$(KERNEL_SUM_NAME)"
 	    # Файлы из insertfs/ -> MAT с тем же путём (с / в начале)
@@ -250,4 +255,4 @@ debug: update-disk
 	echo "emulation ended"
 
 clean:
-	rm -rf "$(CACHE_DIR)" *.bin *.elf lib/tramp_blob.h
+	rm -rf "$(CACHE_DIR)" *.bin *.elf lib/HAL/tramp_blob.h

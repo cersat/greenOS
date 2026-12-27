@@ -137,13 +137,16 @@ char *get_arg_p(cmd_args *args, u8 num) {
 
 // N - число по адресу N
 // >N - Число по адресу по адресу N
+// *N - двухбайтовое число в ячейках N,N+1 (как адрес: достаёт до любой ячейки)
 // =N - число N
 u32 get_address(u8 **memory, u16 size, char *temp) {
 	if(temp[0] == '=') return str_to_int(&temp[1]);
-	int a = str_to_int(&temp[temp[0] == '>']);
+	u8 ptr = temp[0] == '>' || temp[0] == '*';
+	int a = str_to_int(&temp[ptr]);
 	if(!*memory || a < 0 || a >= size) return 0;
-	if(temp[0] != '>') return (*memory)[a];
+	if(!ptr) return (*memory)[a];
 	if(a + 1 >= size) return 0;
 	u32 p = (*memory)[a] | ((*memory)[a + 1] << 8);
+	if(temp[0] == '*') return p;
 	return p < size ? (*memory)[p] : 0;
 }

@@ -61,7 +61,7 @@ class terminal {
 	u8 VVGA_COLOR = 0x2;
 	char num[CMD_BUFFER_SIZE];
 	char path[128] = "/";
-	int count = 0;
+	u8 count = 0;
 
 	void move_cursor();
 	void del_symbol(void);

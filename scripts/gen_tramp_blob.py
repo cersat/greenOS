@@ -1,5 +1,5 @@
 data = open("tramp.bin", "rb").read()
-with open("lib/tramp_blob.h", "w") as f:
+with open("lib/HAL/tramp_blob.h", "w") as f:
     f.write("#ifndef TRAMP_BLOB_H\n#define TRAMP_BLOB_H\n\n")
     f.write("static const unsigned char tramp_bin[] = {\n")
     for i in range(0, len(data), 16):

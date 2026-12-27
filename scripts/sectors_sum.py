@@ -1,8 +1,8 @@
 SECTOR_SIZE = 512
 START_SECTOR = 1
-END_SECTOR = 199  # inclusive
+END_SECTOR = 299  # заголовок MAT, сам в сумму не входит
 
-num_sectors = END_SECTOR - START_SECTOR  # 199 sectors
+num_sectors = END_SECTOR - START_SECTOR
 
 with open("disk.img", "rb") as f:
     f.seek(START_SECTOR * SECTOR_SIZE)

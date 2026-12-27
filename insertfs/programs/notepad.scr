@@ -1,32 +1,73 @@
-alloc =10
-set =4 =95
-set =5 =32
-setch 1 2 =5
+alloc =2200
+setch 1 2 =32
 inc =1
-jne 1 =80 21
+jne 1 =80 7
 set =1 =0
 inc =2
-jne 2 =25 21
+jne 2 =25 7
 set =2 =0
-setch 1 2 =4
+set =3 =100
+setch 1 2 =95
 in =0
-je 0 =9 218
-je 0 =10 148
-je 0 =8 193
-setch 1 2 =0
+je 0 =9 269
+je 0 =8 225
+je *3 =2100 65
+set *3 0
+inc =3
+jne 3 =0 135
+inc =4
+je 0 =10 179
+setch 1 2 0
 inc =1
-jne 1 =80 71
+jne 1 =80 65
 set =1 =0
-jmp 163
-setch 1 2 =5
+jmp 195
+setch 1 2 =32
 set =1 =0
-je 2 =24 182
+je 2 =24 214
 inc =2
-jmp 71
+jmp 65
 set =2 =0
-jmp 71
-je 1 =0 71
-setch 1 2 =5
+jmp 65
+je 1 =0 65
+setch 1 2 =32
 dec =1
-jmp 71
-setch 1 2 =5
+jne 3 =0 261
+dec =4
+dec =3
+jmp 65
+setch 1 2 =32
+set *3 =0
+set =1 =0
+setch 1 =24 =32
+inc =1
+jne 1 =80 292
+sets =12 "Save as: /"
+putc =0 =24 =12
+set =12 =47
+set =7 =13
+set =1 =10
+setch 1 =24 =95
+in =0
+je 0 =9 567
+je 0 =10 492
+je 0 =8 457
+je 7 =39 373
+set 7 0
+setch 1 =24 0
+inc =7
+inc =1
+jmp 373
+je 7 =13 373
+setch 1 =24 =32
+dec =7
+dec =1
+jmp 373
+je 7 =13 567
+set 7 =0
+fnew =12 =8
+fwrite =8 =0 =100
+fwrite =8 =1 =608
+fwrite =8 =2 =1116
+fwrite =8 =3 =1624
+setch 1 =24 =32
