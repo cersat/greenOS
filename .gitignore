@@ -9,4 +9,5 @@ os-image.bin
 *.elf
 *.error
 *.zip
+*.7z
 *.log
