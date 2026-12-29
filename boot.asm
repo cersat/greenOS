@@ -8,21 +8,26 @@ org 0x7C00
 KERNEL_LOAD_SEG equ 0x1000
 KERNEL_ENTRY    equ 0x10000
 
+; Переменные, которым не нужно начальное значение, живут вне сектора
+boot_drive equ 0x0500         ; отсюда же диск берёт kernel (INT13h трамплин)
+heads      equ 0x0502
+
 jmp short real_start
 nop
 times 33 db 0
 
 real_start:
-    cli
     xor ax, ax
     mov ds, ax
-    mov es, ax
-    mov ss, ax
+    mov ss, ax                 ; до следующей команды прерываний не будет
     mov sp, 0x7C00
     sti
+    jmp after
+    db "SURPRISE"
+after:
     
     mov [boot_drive], dl
-    mov [0x0500], dl           ; boot drive для kernel (INT13h трамплин)
+    mov dword [0x7000], 0      ; загрузились не через UEFI (lib/HAL/hal-boot.h)
     mov si, loading_msg
     call print
 
@@ -51,17 +56,15 @@ real_start:
     shr cx, 1
     jc read_kernel
 .geometry:
-    mov byte [use_chs], 1
     mov ah, 0x08
     call bios_disk
     jc disk_error
     and cx, 0x3F
     jz disk_error
     mov [spt], cx
-    mov dl, dh
-    xor dh, dh
-    inc dx
-    mov [heads], dx
+    movzx ax, dh
+    inc ax
+    mov [heads], ax
 
 ; Ядро читается по одному сектору: так ни одно чтение не пересечёт
 ; ни дорожку, ни границу 64 КБ
@@ -87,7 +90,7 @@ read_kernel:
     cli
     lgdt [gdt_descriptor]
     mov eax, cr0
-    or eax, 1
+    or al, 1
     mov cr0, eax
     jmp CODE_SEL:protected_mode
 
@@ -96,15 +99,14 @@ print:
     test al, al
     jz .done
     mov ah, 0x0E
-    mov bh, 0x00
-    mov bl, 0x07
+    mov bx, 0x0007
     int 0x10
     jmp print
 .done: ret
 
 ; Сектор dap_lba в dap_seg:0. CF = ошибка
 read_sector:
-    cmp byte [use_chs], 0
+    cmp byte [spt], 0
     jne .chs
     mov ah, 0x42
     mov si, dap
@@ -136,10 +138,7 @@ disk_error:
     hlt
     jmp .hang
 
-boot_drive db 0
-use_chs    db 0
-spt        dw 0
-heads      dw 0
+spt        dw 0                ; секторов на дорожке, 0 = читаем по LBA
 sectors_left dw KERNEL_SECTORS
 
 dap:                           ; что и куда читать, формат INT13h/42h
@@ -151,12 +150,14 @@ dap_lba:
     dq 1
 
 loading_msg db 'Loading C kernel...', 0
-loaded_msg db 'Kernel loaded!', 0
+loaded_msg  db 'Kernel loaded!', 0
 error_msg   db 'Disk read error', 0
 
-align 8
 gdt_start:
-    dq 0x0000000000000000                        ; 0x00 null
+gdt_descriptor:                                  ; 0x00 null: процессор его не читает,
+    dw gdt_end - gdt_start - 1                   ; поэтому тут лежит сам дескриптор GDT
+    dd gdt_start
+    dw 0
     dw 0xFFFF, 0x0000
     db 0x00, 10011010b, 11001111b, 0x00           ; 0x08 32-bit flat code
     dw 0xFFFF, 0x0000
@@ -166,10 +167,6 @@ gdt_start:
     dw 0xFFFF, 0x0000
     db 0x00, 10010010b, 00000000b, 0x00           ; 0x20 16-bit data, limit 64K
 gdt_end:
-
-gdt_descriptor:
-    dw gdt_end - gdt_start - 1
-    dd gdt_start
 
 CODE_SEL equ 0x08
 DATA_SEL equ 0x10
@@ -187,5 +184,6 @@ protected_mode:
     mov esp, 0x90000
     jmp KERNEL_ENTRY
 
+times 446 - ($ - $$) db 0      ; дальше таблица разделов, код туда не влезет
 times 510 - ($ - $$) db 0
 dw 0xAA55

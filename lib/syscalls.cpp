@@ -1,6 +1,7 @@
 #include "syscalls.h"
 #include "debug.h"
 #include "video.h"
+#include "HAL/hal-power.h"
 
 #define SYSCALL_QUEUE 64   // степень двойки
 
@@ -29,12 +30,18 @@ u8 *terminal_arg(u8 n) {
 static void sys_switch_terminal(u8 *arguments, u8, u8) {
 	if(!arguments || *arguments > 9) return;
 	termin = *arguments;
-	terminals[termin].copy_screen((char *)VGA);
+	terminals[termin].draw_screen();
 	terminals[termin].move_cursor();
 }
 
 static void sys_reboot(u8 *, u8, u8) {
-	outb(0x64, 0xFE);
+	power_reboot();
+}
+
+static void sys_shutdown(u8 *, u8, u8) {
+	power_off();
+	terminals[termin].clear_screen();
+	terminals[termin].write_string("It is now safe to turn off your computer");
 	for(;;) asm volatile("cli; hlt");
 }
 
@@ -44,6 +51,7 @@ static const syscall_f syscalls_f[SYSCALL_COUNT] = {
 	{sys_log},
 	{sys_switch_terminal},
 	{sys_reboot},
+	{sys_shutdown},
 };
 
 // ---------------------------------------------------------------------------

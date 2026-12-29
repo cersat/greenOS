@@ -1,6 +1,7 @@
 #include "cxx.h"
 #include "in-out.h"
 #include "video.h"
+#include "syscalls.h"
 
 typedef decltype(sizeof(0)) size_t;
 
@@ -41,6 +42,7 @@ static void oom(void) {
 }
 
 static void *heap_alloc(u32 n) {
+	u32 irq = irq_save();
 	if (n == 0) n = 1;
 	n = (n + 15) & ~15u;
 
@@ -56,6 +58,7 @@ static void *heap_alloc(u32 n) {
 				b->size = n;
 			}
 			b->used = 1;
+			irq_restore(irq);
 			return (void*)(b + 1);
 		}
 		off += sizeof(Block) + b->size;
@@ -66,11 +69,13 @@ static void *heap_alloc(u32 n) {
 	b->size = n;
 	b->used = 1;
 	heap_top += sizeof(Block) + n;
+	irq_restore(irq);
 	return (void*)(b + 1);
 }
 
 static void heap_free(void *p) {
 	if (!p) return;
+	u32 irq = irq_save();
 	((Block*)p - 1)->used = 0;
 
 	// склеиваем подряд идущие свободные блоки
@@ -87,6 +92,7 @@ static void heap_free(void *p) {
 		}
 		off = next;
 	}
+	irq_restore(irq);
 }
 
 void *operator new(size_t n)   { return heap_alloc((u32)n); }

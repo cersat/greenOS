@@ -11,6 +11,7 @@ enum {
 	SYS_LOG,                // arguments - строка (с нулём), выводится в терминал вызывающего
 	SYS_SWITCH_TERMINAL,    // arguments[0] - номер терминала 0..9, на который переключиться
 	SYS_REBOOT,             // перезагрузка
+	SYS_SHUTDOWN,           // выключение
 	SYSCALL_COUNT
 };
 

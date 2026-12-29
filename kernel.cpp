@@ -10,7 +10,13 @@
 #include "lib/debug.h"
 #include "lib/syscalls.h"
 #include "lib/process.h"
-#include "lib/HAL/hal.h"
+#include "lib/HAL/hal-disk.h"
+#include "lib/HAL/hal-video.h"
+#include "lib/HAL/hal-boot.h"
+#include "lib/HAL/hal-input.h"
+#include "lib/HAL/hal-timer.h"
+#include "lib/HAL/hal-power.h"
+#include "lib/HAL/hal-time.h"
 
 // Символы на стыке с ассемблером (isr.s) - без манглинга имён
 extern "C" {
@@ -70,7 +76,7 @@ void Cissue(const char *err) {
 void Cpanic(const char *err) __attribute__((noreturn));
 void Cpanic(const char *err) {
     cli();
-    VGA_COLOR = 0x4F;
+    terminals[termin].VVGA_COLOR = 0x4F;
     clear_screen();
     wsf("sdsss", "                                  Kernel panic\n\n\n"
         "Core state:", core_state, 
@@ -78,14 +84,8 @@ void Cpanic(const char *err) {
         "\npress any key to reboot");
     
     ser_flush_now();   // kidle уже не работает - сбрасываем serial напрямую
-	u8 old = inb(0x60);
-	for(;;) {
-		u8 c = inb(0x60);
-		if(c != old && !(c & 0x80)) break;
-		old = c;
-	}
-    outb(0x64, 0xFE);
-    while(1);
+    wait_raw();
+    power_reboot();
 }
 
 void Cpanic_exc(interrupt_frame *frame, const char *err) __attribute__((noreturn));
@@ -106,30 +106,7 @@ void Cpanic_exc(interrupt_frame *frame, const char *err) {
 	));
 }
 
-void rtc_wait() {
-    outb(0x70, 0x0A);
-    u8 val = inb(0x71);
-    while(val & 0x80) {
-        outb(0x70, 0x0A);
-        val = inb(0x71);
-    }
-}
-
 u8 utc = 0; // UTC+4 Tbilisi
-
-u8 rtc_read(u8 reg) {
-    outb(0x70, 0x0B);
-    u8 regB = inb(0x71);
-
-    outb(0x70, reg);
-    u8 val = inb(0x71);
-
-    if (regB & 0x04) {
-        return val;               // уже бинарный формат — возвращаем как есть
-    } else {
-        return (val & 0x0F) + ((val >> 4) * 10);  // BCD -> обычное число
-    }
-}
 
 static char empty_args_buf[1] = {0};
 
@@ -146,22 +123,8 @@ void split_command(char* input, char** cmd, char** args) {
 }
 
 static inline void delay(unsigned int ms) {
-    if (ms == 0) return;
-    u32 total_ticks = (1193182 / 1000) * ms;
-    while (total_ticks > 0) {
-        u16 count = (total_ticks > 65535) ? 65535 : (u16)total_ticks;
-        total_ticks -= count;
-        outb(0x43, 0x30);                 
-        outb(0x40, count & 0xFF);
-        outb(0x40, (count >> 8) & 0xFF);
-        u16 current_value = count;
-        while (current_value > 0) {
-            outb(0x43, 0x00);
-            u8 lsb = inb(0x40);
-            u8 msb = inb(0x40);
-            current_value = lsb | (msb << 8);
-        }
-    }
+    u32 start = millis();
+    while(millis() - start < ms) thread_yield();
 }
 
 struct idt_entry {
@@ -230,6 +193,7 @@ extern "C" void isr_handler(interrupt_frame *frame) {
     char full2[96] = {0};
     stradd(full2, full, exc_name((int)frame->int_no));
  
+    if(frame->int_no == 1) frame->flags &= ~0x100;
     if(exc_critical((int)frame->int_no)) Cpanic_exc(frame, full2);
     else Cissue(full2);
 }
@@ -290,7 +254,7 @@ extern "C" void irq_handler(interrupt_frame *frame) {
     }
     outb(0x20, 0x20);
 
-    if (frame->int_no == 32) thread_tick();
+    if (frame->int_no == 32) timer_irq();
     if (frame->int_no == 33) kbd_irq();
 }
 
@@ -337,161 +301,161 @@ void run_compiled(u32 mark, u8 termina);
 #include "asmcmds.inc"
 // f*ck preprocesor
 
+// Байткод: BYTECODE, инструкции, 0xFF. Инструкция - это номер в asmcmds и аргументы по её
+// строке формата: числа пишет put_num, строка кончается нулём, прыжок занимает 2 байта
+#define BYTECODE 0xFE
+#define NO_ARGS  0xFD   // вместо инструкции, которой не хватило аргументов: ошибка, если до неё дойдёт
+#define NCOMMANDS (sizeof(asmcmds) / sizeof(asmcmds[0]))
+
+// Переводит в байткод запись, где аргументы остались текстом: номер, "аргументы", 0, ..., 0xFF.
+// Первый проход запоминает, где какая инструкция оказалась, второй подставляет эти места в
+// прыжки. В исходнике прыжок - это номер инструкции с единицы (by_line), а в .exe старых
+// версий - номер байта в такой записи. В out нужно size + 2 байта. Возвращает длину
+static u32 pack(u8 *src, u32 size, u8 *out, bool by_line) {
+	u16 *moved = new u16[size + 2];
+	memset(moved, 0xFF, (size + 2) * 2);   // прыжок мимо инструкции уведёт за конец программы
+	u32 len = 0;
+	for(u8 pass = 0; pass < 2; pass++) {
+		u32 i = 0, line = 1;
+		len = 0;
+		out[len++] = BYTECODE;
+		while(i < size && src[i] != 0xFF) {
+			moved[by_line ? line++ : i] = len;
+			u8 command = src[i++];
+			cmd_args args = get_args((char*)&src[i]);
+			i += strlen((char*)&src[i]) + 1;
+			const char *format = command < NCOMMANDS ? asmcmds[command].format : "";
+			if(args.amount < strlen(format)) {
+				out[len++] = NO_ARGS;
+				continue;
+			}
+			out[len++] = command;
+			for(u8 n = 0; format[n]; n++) {
+				char *arg = get_arg(args, n);
+				if(format[n] == 'n') len += put_num(&out[len], arg);
+				else if(format[n] == 's') {
+					memcpy(&out[len], arg, strlen(arg) + 1);
+					len += strlen(arg) + 1;
+				} else {
+					u32 target = str_to_int(arg);
+					u16 to = target < size + 2 ? moved[target] : 0xFFFF;
+					memcpy(&out[len], &to, 2);
+					len += 2;
+				}
+			}
+		}
+		moved[by_line ? line : i] = len;
+		out[len++] = 0xFF;
+	}
+	delete[] moved;
+	return len;
+}
+
 void compile_script(u32 src, u32 dst) {
-    static u8 script_buffer[MAX_PARTS * PART_SIZE];
-    static u8 dst_buffer[MAX_PARTS * PART_SIZE];
-    memset(script_buffer, 0, MAX_PARTS * PART_SIZE);
-    memset(dst_buffer, 0, MAX_PARTS * PART_SIZE);
+	static u8 text[MAX_PARTS * PART_SIZE + 1];
+	static u8 code[sizeof(text) + 2];
+	u8 part[PART_SIZE];
+	char row[128];
+	u32 row_len = 0, size = 0, strings = 0;
 
-    char rnum[128];
-    int rcount = 0;
-    int i = 0;
-    u32 dst_ptr = 0;
-    u16 strings = 0;
+	u32 parts = count_sectors(src);
+	if(parts > MAX_PARTS) parts = MAX_PARTS;
+	u32 total = parts * PART_SIZE;
 
-    u32 parts = count_sectors(src);
-    if (parts > MAX_PARTS) parts = MAX_PARTS;
-    u32 total_bytes = parts * PART_SIZE;
+	for(u32 i = 0; i <= total; i++) {
+		if(i < total && !(i % PART_SIZE)) {
+			memset(part, 0, PART_SIZE);
+			readFilePart(src, i / PART_SIZE, part);
+		}
+		char c = i < total ? part[i % PART_SIZE] : '\n';   // последняя строка может быть без \n
+		if(!c || (u8)c == 0xFF || (i == total && !row_len)) continue;
+		if(c != '\n') {
+			if(row_len < sizeof(row) - 1) row[row_len++] = c;
+			continue;
+		}
+		row[row_len] = '\0';
+		row_len = 0;
+		strings++;
+		char *cmd, *args;
+		split_command(row, &cmd, &args);
 
-    u32 ncommands = sizeof(asmcmds) / sizeof(asmcmds[0]);
+		u32 command = 0;
+		while(command < NCOMMANDS && strcmp(cmd, asmcmds[command].name)) command++;
+		if(command == NCOMMANDS) {
+			wsf("ss", "\nCompilation error: invalid command: ", cmd);
+			return;
+		}
+		u32 len = strlen(args) + 1;
+		if(size + 1 + len + 1 > MAX_PARTS * PART_SIZE) {
+			wsf("s", "\nCompilation error: output buffer full");
+			return;
+		}
+		text[size++] = command;
+		memcpy(&text[size], args, len);
+		size += len;
+	}
+	text[size] = 0xFF;
 
-    for (; (u32)i < total_bytes; i++) {
-        if (!(i % PART_SIZE)) readFilePart(src, i / PART_SIZE, &script_buffer[i]);
-        char c = script_buffer[i];
-
-        if (!c) continue;
-        if ((u8)c == 0xFF) continue;
-
-        if (c == 10) {
-            strings++;
-            rnum[rcount] = '\0';
-            char *cmd;
-            char *args;
-            split_command(rnum, &cmd, &args);
-
-            int command = -1;   // -1 = "не найдено", вместо 0 (индекс валидной команды cls!)
-            for (u32 k = 0; k < ncommands; k++) {
-                if (!strcmp(cmd, asmcmds[k].name)) { command = (int)k; break; }
-            }
-
-            if (command < 0) {
-                wsf("ss", "\nCompilation error: invalid command: ", cmd);
-                return;
-            }
-
-            u32 arglen = args ? strlen(args) : 0;
-            // нужно место под: индекс + args + '\0' + завершающий 0xFF
-            if (dst_ptr + 1 + arglen + 1 + 1 > MAX_PARTS * PART_SIZE) {
-                wsf("s", "\nCompilation error: output buffer full");
-                return;
-            }
-
-            dst_buffer[dst_ptr++] = (u8)command;
-            if (arglen) memcpy(&dst_buffer[dst_ptr], args, arglen);
-            dst_ptr += arglen;
-            dst_buffer[dst_ptr++] = '\0';
-
-            rcount = 0;
-        } else {
-            if (rcount < (int)sizeof(rnum) - 1) {
-                rnum[rcount++] = c;
-            }
-        }
-    }
-
-    // последняя строка без завершающего \n - тоже команда
-    if (rcount > 0) {
-        strings++;
-        rnum[rcount] = '\0';
-        char *cmd;
-        char *args;
-        split_command(rnum, &cmd, &args);
-
-        int command = -1;
-        for (u32 k = 0; k < ncommands; k++) {
-            if (!strcmp(cmd, commands[k].name)) { command = (int)k; break; }
-        }
-
-        if (command < 0) {
-            wsf("ss", "\nCompilation error: invalid command: ", cmd);
-            return;
-        }
-
-        u32 arglen = args ? strlen(args) : 0;
-        if (dst_ptr + 1 + arglen + 1 + 1 > MAX_PARTS * PART_SIZE) {
-            wsf("s", "\nCompilation error: output buffer full");
-            return;
-        }
-
-        dst_buffer[dst_ptr++] = (u8)command;
-        if (arglen) memcpy(&dst_buffer[dst_ptr], args, arglen);
-        dst_ptr += arglen;
-        dst_buffer[dst_ptr++] = '\0';
-    }
-
-    dst_buffer[dst_ptr++] = 0xFF;   // маркер конца байткода
-
-    u32 dst_parts = (dst_ptr + PART_SIZE - 1) / PART_SIZE;
-    if (dst_parts == 0) dst_parts = 1;
-    for (u32 k = 0; k < dst_parts; k++) setFile(dst, k, &dst_buffer[k * PART_SIZE]);
-
-    char buf[5];
-    wsf("ss", "\nCompilation finished in string ", int_to_str(strings, buf, sizeof(buf)));
+	u32 len = pack(text, size, code, true);
+	memset(&code[len], 0, sizeof(code) - len);
+	for(u32 k = 0; k * PART_SIZE < len; k++) setFile(dst, k, &code[k * PART_SIZE]);
+	wsf("sd", "\nCompilation finished in string ", strings);
 }
 
 void run_compiled(u32 mark, u8 termina) {
-    static u8 buf[MAX_PARTS * PART_SIZE];
-    memset(buf, 0xFF, MAX_PARTS * PART_SIZE);   // непрочитанный хвост = "конец байткода"
-    u32 ncommands = sizeof(asmcmds) / sizeof(asmcmds[0]);
+	u32 parts = count_sectors(mark);
+	if(parts > MAX_PARTS) parts = MAX_PARTS;
+	u32 size = parts * PART_SIZE;
+	u8 *code = new u8[size + 8];
+	memset(code, 0xFF, size);              // непрочитанный хвост = конец байткода
+	memset(&code[size], 0, 8);
+	for(u32 p = 0; p < parts; p++) readFilePart(mark, p, &code[p * PART_SIZE]);
 
-    u32 parts = count_sectors(mark);
-    if (parts > MAX_PARTS) parts = MAX_PARTS;
+	if(code[0] != BYTECODE) {              // собрана старой версией
+		u8 *packed = new u8[size + 8];
+		size = pack(code, size, packed, false);
+		delete[] code;
+		code = packed;
+	}
 
-    for (u32 p = 0; p < parts; p++) {
-        readFilePart(mark, p, &buf[p * PART_SIZE]);
-    }
+	u8 *memory = nullptr;
+	u16 mem_size = 0;
+	u32 ip = 1;
 
-    u32 total_bytes = parts * PART_SIZE;
-
-    u8 *memory = nullptr;
-    u16 mem_size = 0;
-
-	u32 ip = 0;
-
-	while (ip < total_bytes) {
-		u8 command = buf[ip];
-		if (command == 0xFF) break;      // маркер конца байткода
-		ip++;
-		if (ip >= total_bytes) break;
-
-		char *args = (char*)&buf[ip];
-		u32 arglen = 0;
-		while (ip + arglen < total_bytes && buf[ip + arglen] != 0) arglen++;
-		ip += arglen;
-		if (ip < total_bytes) ip++; // пропускаем сам '\0'
-
-		if (command >= ncommands) {
-			terminals[termina].wsf("sd", "\nProgram finished with runtime error. Invalid command index: ", (int)command);
-			return;
+	while(ip < size && code[ip] != 0xFF) {
+		u8 command = code[ip++];
+		if(command >= NCOMMANDS) {
+			if(command == NO_ARGS) terminals[termina].write_string("\nProgram finished with runtime error. Insufficient arguments");
+			else terminals[termina].wsf("sd", "\nProgram finished with runtime error. Invalid command index: ", (int)command);
+			break;
 		}
 
-		cmd_args a = get_args(args);
-		cmd_ret r = asmcmds[command].func_ptr(a, termina, &memory, &mem_size, &ip);
-		if (r.errorcode) {
+		asm_args args;
+		u8 n = 0;
+		for(const char *format = asmcmds[command].format; *format; format++) {
+			if(*format == 'n') args.num[n++] = get_num(code, &ip, memory, mem_size);
+			else if(*format == 's') {
+				args.str = (char*)&code[ip];
+				ip += strlen(args.str) + 1;
+			} else {
+				args.num[n++] = code[ip] | code[ip + 1] << 8;
+				ip += 2;
+			}
+		}
+
+		cmd_ret r = asmcmds[command].func_ptr(args, termina, &memory, &mem_size, &ip);
+		if(r.errorcode) {
 			terminals[termina].wsf("sdssss", "\nProgram exited with exit code ", r.errorcode, ". Error: ", r.error, ". Command: ", asmcmds[command].name);
-            delete memory;
-			return;
+			break;
 		}
-
-		// Команда могла изменить ip - проверяем, что прыжок остался внутри программы.
-		// ip == total_bytes допустим: это "прыгнули на конец", цикл просто завершится.
-		if (ip > total_bytes) {
-			terminals[termina].wsf("sdss", "\nProgram finished with runtime error. Jump out of range: ", (int)ip, ". Command: ", asmcmds[command].name);
-            delete memory;
-			return;
+		// Команда могла изменить ip - проверяем, что прыжок остался внутри программы
+		if(ip > size) {
+			terminals[termina].wsf("ss", "\nProgram finished with runtime error. Jump out of range. Command: ", asmcmds[command].name);
+			break;
 		}
 	}
-    delete memory; // Программа успешно вышла
+	delete[] memory;
+	delete[] code;
 }
 
 void execute_command(command comm, u8 termina) {
@@ -523,9 +487,12 @@ void execute_command(command comm, u8 termina) {
 }
 
 void kinit(void) {
-    VGA_COLOR = 0x0F;
+    timer_init();
+    video_init();
     clear_screen();
     init_terminals();
+    terminals[termin].VVGA_COLOR = 0x0F;
+    if(input_init()) Cpanic("No keyboard");
     core_state++;
     if(disk_init()) Cissue("Cannot init disk");
     core_state++;
@@ -565,22 +532,20 @@ void kinit(void) {
     core_state++;
     s16 t_utc = settings_read(0);
     if(t_utc != -1) utc = t_utc;
-    ser_init();
+    else settings_create();
+    if(ser_init()) Cissue("No serial or parallel port, debug is off");
     core_state++;
     write_string("greenOS bootloader\npress any key to boot");
     core_state++;
     wait_keypress();
     clear_screen();
-    VGA_COLOR = 0x02;
+    terminals[termin].VVGA_COLOR = 0x02;
     for(u8 i = 0; i < (sizeof(terminals) / sizeof(terminal)); i++) {
         static char c[15]; // С запасом на разширение
         process_create(sf(c, 15, "sd", "Terminal ", i), kmain, i);
     }
     ser_putc('i');
-    u32 divisor = 1193180 / 100;
-    outb(0x43, 0x36);                       // Канал 0, чтение/запись младший+старший байт, Mode 3
-    outb(0x40, (u8)(divisor & 0xFF));       // Младший байт делителя
-    outb(0x40, (u8)((divisor >> 8) & 0xFF));// Старший байт делителя
+    timer_on_tick(thread_tick);
     outb(0x21, 0xFC);
     outb(0xA1, 0xFF);
     outb(0x20, 0x20);
@@ -640,6 +605,7 @@ void kidle(void) {
 extern "C" __attribute__((section(".text.start")))
 void _start(void) {
     clear_bss();
+    boot_init();
     idt_init();
     asm volatile(
         ".intel_syntax noprefix\n"

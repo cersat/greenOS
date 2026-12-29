@@ -15,7 +15,6 @@ enum {
 };
 
 extern u8 automs;
-extern volatile u8* VGA;
 extern u8 VGA_COLOR;
 
 void ser_putc(char c);
@@ -53,6 +52,7 @@ void init_terminals(void);
 class terminal {
 	private:
 	u8 FAKEVGA[VGA_SIZE];
+	void set_cell(u16 pos, char c, u8 color);
 
 	public:
 	u8 number; // public чтобы можно было задать
@@ -72,6 +72,7 @@ class terminal {
 	char get_color(u8 x, u8 y);
 	void move_screen();
 	void copy_screen(char *buf);
+	void draw_screen();
 	void paste_screen(volatile char *buf);
 	void put_char_color(char c, int color);
 	void put_char(char c);

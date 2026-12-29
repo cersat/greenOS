@@ -15,24 +15,22 @@ extern char tab_len;
 extern u8 utc;
 extern u8 inited;
 extern u8 termin;
-static char* const VGA;
 
 void compile_script(u32 src, u32 dst);
 void scan_pci(void);
 void Cpanic(char *err);
 void delay(unsigned int ms);
-void rtc_wait(void);
-u8 rtc_read(u8 reg);
 #endif
 
-#define NEED(n)      do { if(args.amount < (n)) RET_ERRCODE(3, "Insufficient arguments"); } while(0)
 #define CHECK_ADDR(a) do { if(!*memory || (a) >= *mem_size) RET_ERRCODE(1, "Address out of range"); } while(0)
-#define ARG(n)       get_address(memory, *mem_size, get_arg(args, (n)))
 
-cmd_ret cmd_alloc(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+// -------------------
+// --- ИНСТРУМЕНТЫ ---
+// -------------------
+
+cmd_ret cmd_alloc(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(1);
-	u32 size = ARG(0);
+	u32 size = args.num[0];
 	if(!size || size > 65535) RET_ERRCODE(1, "Wrong size");
 	u8 *m = new u8[size];
 	if(!m) RET_ERRCODE(2, "Out of memory");
@@ -43,170 +41,209 @@ cmd_ret cmd_alloc(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-cmd_ret cmd_setch(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_delay(asm_args args, u8, u8 **, u16 *, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u16 x = ARG(0) % 80;
-	u16 y = ARG(1) % 25;
-	u8 c  = ARG(2);
+	u32 ms = args.num[0];
+	if(!ms || ms > 60000) RET_ERRCODE(1, "Wrong delay");
+	delay(ms);
+	return ret;
+}
+
+// --------------------
+// --- ВВОД И ВЫВОД ---
+// --------------------
+
+cmd_ret cmd_setch(asm_args args, u8 termin, u8 **, u16 *, u32*) {
+	cmd_ret ret;
+	u16 x = args.num[0] % 80;
+	u16 y = args.num[1] % 25;
+	u8 c  = args.num[2];
 	terminals[termin].set_char(x, y, c);
 	return ret;
 }
 
-cmd_ret cmd_setcol(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_setcol(asm_args args, u8 termin, u8 **, u16 *, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u16 x = ARG(0) % 80;
-	u16 y = ARG(1) % 25;
-	u16 c = ARG(2);
+	u16 x = args.num[0] % 80;
+	u16 y = args.num[1] % 25;
+	u16 c = args.num[2];
 	terminals[termin].set_color(x, y, c);
 	return ret;
 }
 
-cmd_ret cmd_in(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_clear(asm_args, u8 termin, u8 **, u16 *, u32*) {
 	cmd_ret ret;
-	NEED(1);
-	u32 a = ARG(0);
+	terminals[termin].clear_screen();
+	return ret;
+}
+
+
+cmd_ret cmd_in(asm_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	u32 a = args.num[0];
 	CHECK_ADDR(a);
 	(*memory)[a] = read_key(1, termin);
 	return ret;
 }
 
-cmd_ret cmd_set(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_key(asm_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(2);
-	u32 a = ARG(0);
-	u32 s = ARG(1);
+	u32 a = args.num[0];
+	CHECK_ADDR(a);
+	(*memory)[a] = get_key(termin);
+	return ret;
+}
+
+cmd_ret cmd_set(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	u32 a = args.num[0];
+	u32 s = args.num[1];
 	CHECK_ADDR(a);
 	(*memory)[a] = (u8)s;
 	return ret;
 }
 
-cmd_ret cmd_jmp(cmd_args args, u8, u8 **, u16 *, u32* ip) {
+// --------------
+// --- ПРЫЖКИ ---
+// --------------
+
+cmd_ret cmd_jmp(asm_args args, u8, u8 **, u16 *, u32* ip) {
 	cmd_ret ret;
-	NEED(1);
-	int a = str_to_int(get_arg(args, 0));
-	if(a < 0) RET_ERRCODE(1, "Wrong arguments");
-	*ip = a;
+	*ip = args.num[0];
 	return ret;
 }
 
-cmd_ret cmd_je(cmd_args args, u8, u8 **memory, u16 *mem_size, u32* ip) {
+cmd_ret cmd_je(asm_args args, u8, u8 **, u16 *, u32* ip) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	int a = str_to_int(get_arg(args, 2));
-	if(a < 0) RET_ERRCODE(1, "Wrong arguments");
-	if(v1 == v2) *ip = a;
+	if(args.num[0] == args.num[1]) *ip = args.num[2];
 	return ret;
 }
 
-cmd_ret cmd_jne(cmd_args args, u8, u8 **memory, u16 *mem_size, u32* ip) {
+cmd_ret cmd_jne(asm_args args, u8, u8 **, u16 *, u32* ip) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	int a = str_to_int(get_arg(args, 2));
-	if(a < 0) RET_ERRCODE(1, "Wrong arguments");
-	if(v1 != v2) *ip = a;
+	if(args.num[0] != args.num[1]) *ip = args.num[2];
 	return ret;
 }
 
-cmd_ret cmd_add(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_jg(asm_args args, u8, u8 **, u16 *, u32* ip) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	u32 o  = ARG(2);
+	if(args.num[0] > args.num[1]) *ip = args.num[2];
+	return ret;
+}
+
+cmd_ret cmd_js(asm_args args, u8, u8 **, u16 *, u32* ip) {
+	cmd_ret ret;
+	if(args.num[0] < args.num[1]) *ip = args.num[2];
+	return ret;
+}
+
+// ------------------
+// --- МАТЕМАТИКА ---
+// ------------------
+
+cmd_ret cmd_add(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	u32 v1 = args.num[0];
+	u32 v2 = args.num[1];
+	u32 o  = args.num[2];
 	CHECK_ADDR(o);
 	if(v1 > 255 || v2 > 255 || v1 + v2 > 255) RET_ERRCODE(1, "Overflow");
 	(*memory)[o] = v1 + v2;
 	return ret;
 }
 
-cmd_ret cmd_sub(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_sub(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	u32 o  = ARG(2);
+	u32 v1 = args.num[0];
+	u32 v2 = args.num[1];
+	u32 o  = args.num[2];
 	CHECK_ADDR(o);
 	if(v1 > 255 || v1 < v2) RET_ERRCODE(1, "Negative result");
 	(*memory)[o] = v1 - v2;
 	return ret;
 }
 
-cmd_ret cmd_mul(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_mul(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	u32 o  = ARG(2);
+	u32 v1 = args.num[0];
+	u32 v2 = args.num[1];
+	u32 o  = args.num[2];
 	CHECK_ADDR(o);
 	if(v1 > 255 || v2 > 255 || v1 * v2 > 255) RET_ERRCODE(1, "Overflow");
 	(*memory)[o] = v1 * v2;
 	return ret;
 }
 
-cmd_ret cmd_div(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_div(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u32 v1 = ARG(0);
-	u32 v2 = ARG(1);
-	u32 o  = ARG(2);
+	u32 v1 = args.num[0];
+	u32 v2 = args.num[1];
+	u32 o  = args.num[2];
 	CHECK_ADDR(o);
 	if(!v2) RET_ERRCODE(1, "Division by zero");
 	(*memory)[o] = v1 / v2;
 	return ret;
 }
 
-cmd_ret cmd_inc(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_mod(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(1);
-	u32 o = ARG(0);
+	u32 v1 = args.num[0];
+	u32 v2 = args.num[1];
+	u32 o  = args.num[2];
+	CHECK_ADDR(o);
+	if(!v2) RET_ERRCODE(1, "Division by zero");
+	(*memory)[o] = v1 % v2;
+	return ret;
+}
+
+cmd_ret cmd_inc(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+	cmd_ret ret;
+	u32 o = args.num[0];
 	CHECK_ADDR(o);
 	(*memory)[o]++;
 	return ret;
 }
 
-cmd_ret cmd_dec(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_dec(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(1);
-	u32 o = ARG(0);
+	u32 o = args.num[0];
 	CHECK_ADDR(o);
 	(*memory)[o]--;
 	return ret;
 }
 
-cmd_ret cmd_putc(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
+// --------------
+// --- CТРОКИ ---
+// --------------
+
+cmd_ret cmd_putc(asm_args args, u8 termin, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u8 x = ARG(0) % 80;
-	u8 y = ARG(1) % 25;
-	u32 a = ARG(2);
+	u8 x = args.num[0] % 80;
+	u8 y = args.num[1] % 25;
+	u32 a = args.num[2];
 	CHECK_ADDR(a);
 	while(x < 80 && a < *mem_size && (*memory)[a]) terminals[termin].set_char(x++, y, (*memory)[a++]);
 	return ret;
 }
 
-cmd_ret cmd_sets(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_sets(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(2);
-	u32 a = ARG(0);
-	char *s = get_arg(args, 1);
+	u32 a = args.num[0];
 	CHECK_ADDR(a);
-	u32 len = strlen(s) + 1;
+	u32 len = strlen(args.str) + 1;
 	if(len > *mem_size - a) RET_ERRCODE(1, "String does not fit");
-	memcpy(&(*memory)[a], s, len);
+	memcpy(&(*memory)[a], args.str, len);
 	return ret;
 }
 
-cmd_ret cmd_fopen(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+// -------------
+// --- ФАЙЛЫ ---
+// -------------
+
+cmd_ret cmd_fopen(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(2);
-	u32 name = ARG(0);
-	u32 dst  = ARG(1);
+	u32 name = args.num[0];
+	u32 dst  = args.num[1];
 	CHECK_ADDR(name);
 	CHECK_ADDR(dst);
 	if(dst + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
@@ -219,11 +256,11 @@ cmd_ret cmd_fopen(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-cmd_ret cmd_fnew(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32 *ip) {
+cmd_ret cmd_fnew(asm_args args, u8 termin, u8 **memory, u16 *mem_size, u32 *ip) {
 	cmd_ret ret = cmd_fopen(args, termin, memory, mem_size, ip);
 	if(ret.errorcode) return ret;
-	u32 name = ARG(0);
-	u32 dst  = ARG(1);
+	u32 name = args.num[0];
+	u32 dst  = args.num[1];
 	u32 mark;
 	memcpy(&mark, &(*memory)[dst], 4);
 	if(mark) return ret;
@@ -233,12 +270,11 @@ cmd_ret cmd_fnew(cmd_args args, u8 termin, u8 **memory, u16 *mem_size, u32 *ip) 
 	return ret;
 }
 
-cmd_ret cmd_fread(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_fread(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u32 m    = ARG(0);
-	u32 part = ARG(1);
-	u32 a    = ARG(2);
+	u32 m    = args.num[0];
+	u32 part = args.num[1];
+	u32 a    = args.num[2];
 	CHECK_ADDR(m);
 	CHECK_ADDR(a);
 	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
@@ -255,12 +291,11 @@ cmd_ret cmd_fread(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-cmd_ret cmd_fwrite(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_fwrite(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(3);
-	u32 m    = ARG(0);
-	u32 part = ARG(1);
-	u32 a    = ARG(2);
+	u32 m    = args.num[0];
+	u32 part = args.num[1];
+	u32 a    = args.num[2];
 	CHECK_ADDR(m);
 	CHECK_ADDR(a);
 	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
@@ -277,11 +312,10 @@ cmd_ret cmd_fwrite(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-cmd_ret cmd_fsize(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_fsize(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(2);
-	u32 m   = ARG(0);
-	u32 dst = ARG(1);
+	u32 m   = args.num[0];
+	u32 dst = args.num[1];
 	CHECK_ADDR(m);
 	CHECK_ADDR(dst);
 	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
@@ -293,10 +327,9 @@ cmd_ret cmd_fsize(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-cmd_ret cmd_fdel(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
+cmd_ret cmd_fdel(asm_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	cmd_ret ret;
-	NEED(1);
-	u32 m = ARG(0);
+	u32 m = args.num[0];
 	CHECK_ADDR(m);
 	if(m + 4 > *mem_size) RET_ERRCODE(1, "Address out of range");
 	u32 mark;
@@ -308,31 +341,35 @@ cmd_ret cmd_fdel(cmd_args args, u8, u8 **memory, u16 *mem_size, u32*) {
 	return ret;
 }
 
-#undef ARG
 #undef CHECK_ADDR
-#undef NEED
 
 const asm_cmd asmcmds[] = {
-	COMMAND(alloc),
-	COMMAND(setch),
-	COMMAND(setcol),
-	COMMAND(in),
-	COMMAND(set),
-	COMMAND(jmp),
-	COMMAND(je),
-	COMMAND(jne),
-	COMMAND(add),
-	COMMAND(sub),
-	COMMAND(mul),
-	COMMAND(div),
-	COMMAND(inc),
-	COMMAND(dec),
-	COMMAND(putc),
-	COMMAND(sets),
-	COMMAND(fopen),
-	COMMAND(fnew),
-	COMMAND(fread),
-	COMMAND(fwrite),
-	COMMAND(fsize),
-	COMMAND(fdel),
+	ASMCMD(alloc, "n"),
+	ASMCMD(setch, "nnn"),
+	ASMCMD(setcol, "nnn"),
+	ASMCMD(in, "n"),
+	ASMCMD(set, "nn"),
+	ASMCMD(jmp, "j"),
+	ASMCMD(je, "nnj"),
+	ASMCMD(jne, "nnj"),
+	ASMCMD(add, "nnn"),
+	ASMCMD(sub, "nnn"),
+	ASMCMD(mul, "nnn"),
+	ASMCMD(div, "nnn"),
+	ASMCMD(inc, "n"),
+	ASMCMD(dec, "n"),
+	ASMCMD(putc, "nnn"),
+	ASMCMD(sets, "ns"),
+	ASMCMD(fopen, "nn"),
+	ASMCMD(fnew, "nn"),
+	ASMCMD(fread, "nnn"),
+	ASMCMD(fwrite, "nnn"),
+	ASMCMD(fsize, "nn"),
+	ASMCMD(fdel, "n"),
+	ASMCMD(key, "n"),
+	ASMCMD(delay, "n"),
+	ASMCMD(mod, "nnn"),
+	ASMCMD(clear, ""),
+	ASMCMD(jg, "nnj"),
+	ASMCMD(js, "nnj"),
 };

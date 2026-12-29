@@ -3,13 +3,12 @@
 #   make create   - собрать и сформировать os-image.bin (запись на флешку: см. сообщение в конце)
 #   make get      - собрать, обновить disk.img и os-image.bin (без запуска чего-либо)
 #   make run      - собрать, обновить disk.img, запустить QEMU
+#   make run-uefi - то же, но QEMU грузится через UEFI
 #
-# get, run и debug перед этим кладут в MAT на disk.img файл KERNEL_SUM_NAME со
-# строкой - суммой секторов ядра (scripts/sectors_sum.py), через scripts/matadd.py.
-# Туда же кладутся все файлы из папки insertfs/ с путём относительно неё
+# Диск и флешку записывает scripts/install.py. Он же кладёт в MAT сумму секторов ядра
+# (/krnl/checksum) и все файлы из папки insertfs/ с путём относительно неё
 # (insertfs/programs/notepad.scr -> /programs/notepad.scr), существующие заменяются.
-# Если MAT на disk.img ещё не отформатирован, шаг пропускается (диск форматирует
-# сама greenOS при первой загрузке, сумма и файлы запишутся при следующем запуске).
+# Если MAT на диске ещё нет, скрипт сам её создаёт, а существующую не стирает.
 #
 # Make сам вызывает /bin/sh для каждого рецепта, независимо от того, какой
 # интерактивный шелл (fish, bash, что угодно) используется в терминале -
@@ -24,7 +23,7 @@ SHELL := bash
 # Нативный тулчейн Linux (g++ с -m32, ld с -m elf_i386).
 # Если установлен кросс-компилятор i686-elf-*, можно переопределить:
 #   make CXX=i686-elf-g++ LD=i686-elf-ld OBJCOPY=i686-elf-objcopy
-# Нужны пакеты: g++-multilib nasm qemu-system-x86 python3
+# Нужны пакеты: g++-multilib nasm qemu-system-x86 python3 mtools, для run-uefi ещё ovmf
 CXX ?= g++
 LD ?= ld
 OBJCOPY ?= objcopy
@@ -32,13 +31,10 @@ LDFLAGS := -m elf_i386 -z noexecstack
 
 CACHE_DIR := .build_cache
 
-# Как файл с суммой ядра называется внутри MAT
-KERNEL_SUM_NAME := /krnl/checksum
-
 # -fno-exceptions -fno-rtti      : в ядре нет рантайма для исключений и RTTI
 # -fno-threadsafe-statics        : статические переменные без guard-функций (нет потоков)
 # -fno-asynchronous-unwind-tables: не плодить .eh_frame, которого нет в linker.ld
-CXXFLAGS := -std=gnu++20 -ffreestanding -m32 \
+CXXFLAGS := -O2 --param=min-pagesize=0 -std=gnu++20 -ffreestanding -m32 \
             -fno-exceptions -fno-rtti -fno-threadsafe-statics \
             -fno-stack-protector -fno-pic -fno-asynchronous-unwind-tables \
             -Wbuiltin-declaration-mismatch \
@@ -46,7 +42,7 @@ CXXFLAGS := -std=gnu++20 -ffreestanding -m32 \
             -mno-sse -mno-sse2 -Wall -Wextra -Werror \
 			-Wno-volatile
 
-.PHONY: all create get run build update-disk clean
+.PHONY: all create get run run-uefi debug build update-disk clean
 
 all: build
 
@@ -95,15 +91,15 @@ build:
 	    preprocessed_hash "$$src" > "$$hash_file"
 	}
 
-	# 1. Трамплин PM<->RM для BIOS INT13h - ассемблер, хешируем как есть
+	# 1. Трамплин PM<->RM для прерываний BIOS - ассемблер, хешируем как есть
 	TRAMP_HASH_FILE="$(CACHE_DIR)/$$(hash_of tramp.asm).asm.md5"
 	TRAMP_CURRENT=$$(md5sum tramp.asm | cut -d' ' -f1)
-	if [ ! -f lib/HAL/tramp_blob.h ] || [ ! -f "$$TRAMP_HASH_FILE" ] || [ "$$(cat "$$TRAMP_HASH_FILE")" != "$$TRAMP_CURRENT" ]; then
+	if [ ! -f lib/HAL/bios/tramp_blob.h ] || [ ! -f "$$TRAMP_HASH_FILE" ] || [ "$$(cat "$$TRAMP_HASH_FILE")" != "$$TRAMP_CURRENT" ]; then
 	    nasm -f bin tramp.asm -o tramp.bin
 	    python3 scripts/gen_tramp_blob.py
 	    rm -f tramp.bin
 	    echo "$$TRAMP_CURRENT" > "$$TRAMP_HASH_FILE"
-	    echo "tramp.asm compiled -> lib/HAL/tramp_blob.h regenerated"
+	    echo "tramp.asm compiled -> lib/HAL/bios/tramp_blob.h regenerated"
 	    rebuilt=1
 	fi
 
@@ -120,8 +116,8 @@ build:
 	fi
 	obj_files+=("$$KERNEL_OBJ")
 
-	# 3. Компиляция файлов из lib/ и её подпапок (tramp_blob.h тоже учтён хешем bios.cpp)
-	for src in lib/*.cpp lib/*/*.cpp; do
+	# 3. Компиляция файлов из lib/ и её подпапок (tramp_blob.h тоже учтён хешем bioscall.cpp)
+	for src in lib/*.cpp lib/*/*.cpp lib/*/*/*.cpp; do
 	    flat_name="$${src//\//_}"
 	    obj="$(CACHE_DIR)/$${flat_name%.cpp}.o"
 	    if should_compile "$$src" "$$obj"; then
@@ -186,33 +182,21 @@ build:
 	# 6. Сборка boot.asm - зависит от размера kernel.bin, кеш тут не подходит
 	nasm -f bin -d KERNEL_SECTORS=$${kernel_sectors} boot.asm -o boot.bin
 
+	# Загрузчик для UEFI. Проверяет, что память до конца .bss свободна
+	bss_end=$$(nm kernel.elf | awk '$$3 == "bss_end_marker" {print $$1}')
+	nasm -f bin -d BSS_END=0x$$bss_end bootx64.asm -o BOOTX64.EFI
+
 	echo "kernel.bin size: $${kernel_size} bytes ($${kernel_sectors} sectors)"
 
 # ---------------------------------------------------------------------------
-# Общий шаг: записать boot.bin+kernel.bin в disk.img (создать, если его нет)
+# Общий шаг: записать ядро и оба загрузчика в disk.img (создать, если его нет)
 # ---------------------------------------------------------------------------
 update-disk: build
 	if [ ! -f disk.img ]; then
 	    dd if=/dev/zero of=disk.img bs=1M count=64 status=none
 	fi
-	dd if=boot.bin of=disk.img conv=notrunc status=none
-	dd if=kernel.bin of=disk.img bs=512 seek=1 conv=notrunc status=none
-	echo "Updated disk.img"
-
-	# Сумма секторов ядра -> строка в MAT (сектор 299 - заголовок MAT, tr убирает
-	# нулевые байты, чтобы bash не ругался на неотформатированный диск)
-	if [ "$$(dd if=disk.img bs=1 skip=$$((299 * 512)) count=3 status=none | tr -d '\0')" == "MAT" ]; then
-	    printf '%s' "$$(python3 scripts/sectors_sum.py)" > "$(CACHE_DIR)/kernel.sum"
-	    python3 scripts/matadd.py -r file disk.img "$(CACHE_DIR)/kernel.sum" "$(KERNEL_SUM_NAME)"
-	    # Файлы из insertfs/ -> MAT с тем же путём (с / в начале)
-	    if [ -d insertfs ]; then
-	        while IFS= read -r -d '' f; do
-	            python3 scripts/matadd.py -r file disk.img "$$f" "/$${f#insertfs/}"
-	        done < <(find insertfs -type f -print0 | sort -z)
-	    fi
-	else
-	    echo "MAT на disk.img не отформатирован - сумма ядра и файлы из insertfs не записаны"
-	fi
+	cat boot.bin kernel.bin > os-image.bin
+	python3 scripts/install.py disk.img os-image.bin BOOTX64.EFI
 
 # ---------------------------------------------------------------------------
 # make create - аналог create.sh: os-image.bin
@@ -221,14 +205,13 @@ create: build
 	cat boot.bin kernel.bin > os-image.bin
 	rm -f kernel.bin boot.bin kernel.elf
 	echo "built os-image.bin"
-	echo "запись на флешку: sudo dd if=os-image.bin of=/dev/sdX bs=4M conv=fsync status=progress"
+	echo "запись на флешку: sudo python3 scripts/install.py /dev/disk/by-id/usb-*-0:0 os-image.bin BOOTX64.EFI format"
 	echo "finished create"
 
 # ---------------------------------------------------------------------------
 # make get - аналог getFiles.sh: обновить disk.img и os-image.bin
 # ---------------------------------------------------------------------------
 get: update-disk
-	cat boot.bin kernel.bin > os-image.bin
 	echo "Updated os-image.bin"
 	rm -f boot.bin kernel.bin kernel.elf
 
@@ -246,6 +229,15 @@ run: update-disk
 	rm -f *.bin kernel.elf
 	echo "emulation ended"
 
+run-uefi: update-disk
+	qemu-system-x86_64 \
+	  -bios /usr/share/ovmf/OVMF.fd \
+	  -drive format=raw,file=disk.img \
+	  -D qemu.log -monitor stdio -d int \
+	  -serial file:serial.log < /dev/tty
+	rm -f *.bin kernel.elf
+	echo "emulation ended"
+
 debug: update-disk
 	qemu-system-i386 \
 	  -drive format=raw,file=disk.img \
@@ -255,4 +247,4 @@ debug: update-disk
 	echo "emulation ended"
 
 clean:
-	rm -rf "$(CACHE_DIR)" *.bin *.elf lib/HAL/tramp_blob.h
+	rm -rf "$(CACHE_DIR)" *.bin *.elf *.EFI lib/HAL/bios/tramp_blob.h

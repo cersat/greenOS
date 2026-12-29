@@ -1,5 +1,5 @@
-; tramp.asm — real-mode трамплин для BIOS INT 13h (greenOS)
-; BIOS (SeaBIOS) внутри int 13h делает свой lgdt и не
+; tramp.asm — real-mode трамплин для вызова прерываний BIOS (greenOS)
+; BIOS (SeaBIOS) внутри прерывания делает свой lgdt и не
 ; восстанавливает наш — поэтому перед возвратом в protected mode мы
 ; перезагружаем СВОЮ копию GDT, которая едет прямо здесь (org 0x2000 известен).
 [bits 16]
@@ -18,7 +18,7 @@ tramp:
     mov esp, 0x7000          ; стек внутри 64K лимита 16-битного сегмента
 
     ; замаскировать все IRQ на ведущем PIC (запомнить прежнюю маску в [0x500E]):
-    ; даже если BIOS сам включит прерывания внутри int 13h, они не придут,
+    ; даже если BIOS сам включит прерывания внутри вызова, они не придут,
     ; а пришедшие за это время будут доставлены уже после возврата в PM
     in al, 0x21
     mov [0x500E], al
@@ -41,16 +41,26 @@ real:
 
     lidt [rm_idtr]           ; вернуть реальную IVT (BIOS её ждёт)
 
-    mov ah, [0x500A]          ; команда: 0x42 read / 0x43 write
-    xor al, al
-    mov dl, [0x500B]          ; boot drive
-    mov si, 0x5010            ; DAP
-    int 0x13
+    ; регистры лежат в 0x5030 в порядке popa, за ними es, номер прерывания и CF
+    ; (struct bios_regs в lib/HAL/bios/bioscall.h)
+    mov al, [0x5042]
+    mov [.number + 1], al     ; номер прерывания вписываем прямо в команду
+    mov es, [0x5040]
+    mov sp, 0x5030
+    popa
+    mov sp, 0x7000
+    jmp .number               ; чтобы процессор перечитал исправленную команду
+.number:
+    int 0
 
-    mov [0x500C], ah          ; результат BIOS в AH
-    setc al
-    mov [0x500D], al          ; флаг carry (ошибка)
     cli
+    mov [cs:0x5040], es
+    setc [cs:0x5043]
+    mov sp, 0x5040
+    pusha                     ; ответ BIOS - на то же место
+    mov sp, 0x7000
+    xor ax, ax
+    mov ds, ax
 
     mov al, [0x500E]          ; вернуть маску PIC, какой она была до вызова
     out 0x21, al

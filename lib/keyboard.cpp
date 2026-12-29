@@ -1,29 +1,12 @@
 #include "in-out.h"
 #include "keyboard.h"
 #include "thread.h"
+#include "syscalls.h"
+#include "HAL/hal-input.h"
+#include "HAL/hal-power.h"
 
 static u8 shift = 0;
 static u8 arrows = 0;
-
-static volatile u8 kbd_buf[256];
-static volatile u8 kbd_head = 0;   // куда пишет IRQ
-static volatile u8 kbd_tail = 0;   // откуда читает read_key
-
-void kbd_irq(void) {
-	u8 sc = inb(0x60);              // читать порт ОБЯЗАТЕЛЬНО, иначе IRQ1 не придёт снова
-	u8 next = kbd_head + 1;
-	if (next != kbd_tail) {         // буфер не полон
-		kbd_buf[kbd_head] = sc;
-		kbd_head = next;
-	}
-}
-
-int kbd_pop(void) {                 // -1, если пусто
-	if (kbd_tail == kbd_head) return -1;
-	u8 sc = kbd_buf[kbd_tail];
-	kbd_tail++;
-	return sc;
-}
 
 static unsigned char shift_scancode_to_ascii(u8 scancode) {
     static const unsigned char table[128] = {
@@ -77,10 +60,11 @@ char choice(const char *choices, u8 terminal) {
 
 unsigned char read_key(u8 functions, u8 terminal) {
     for (;;) {
-        if(terminal!=termin) continue;
-        
         int sc;
-        while ((sc = kbd_pop()) < 0) thread_yield();   // или hlt, если нужен простой
+        if(terminal != termin || (sc = kbd_pop()) < 0) {
+            thread_yield();
+            continue;
+        }
         u8 scancode = (u8)sc;
 
         // Shift
@@ -130,16 +114,15 @@ unsigned char read_key(u8 functions, u8 terminal) {
 
         // F2
         if (scancode == 0x3C && functions) {
-            termin = str_to_int(get_string(new char[2], NO_TERM, 2, 0, terminal));
-            terminals[termin].copy_screen((char*)VGA);
-            terminals[termin].move_cursor();
+            termin = str_to_int(get_string(new char[2], NO_TERM, 1, 0, terminal));
+            syscall call = {SYS_SWITCH_TERMINAL, terminal, thread_self_id(), terminal_arg(termin)};
+            make_syscall(call);
             continue;
         }
 
         // F5
         if (scancode == 0x3F && functions) {
-            outb(0x64, 0xFE);
-            continue;
+            power_reboot();
         }
 
         u8 c;
@@ -152,6 +135,26 @@ unsigned char read_key(u8 functions, u8 terminal) {
             return c;
         }
     }
+}
+
+unsigned char get_key(u8 terminal) {
+	int sc;
+	while(terminal == termin && (sc = kbd_pop()) >= 0) {
+		if(sc == 0x2A || sc == 0x36) shift = 1;
+		else if(sc == 0xAA || sc == 0xB6) shift = 0;
+		else if(sc == 0xE0) arrows = 1;
+		else if(arrows) {
+			arrows = 0;
+			if(sc == 0x48) return 24;
+			if(sc == 0x50) return 25;
+			if(sc == 0x4D) return 26;
+			if(sc == 0x4B) return 27;
+		} else if(!(sc & 0x80)) {
+			u8 c = shift ? shift_scancode_to_ascii(sc) : scancode_to_ascii(sc);
+			if(c) return c;
+		}
+	}
+	return 0;
 }
 
 char* get_string(char* buf, char term, u16 size, u8 flags, u8 terminal) {

@@ -3,7 +3,7 @@
 
 #include "in-out.h"
 
-void ser_init(void);
+int ser_init(void);            // 0 = порт есть, 1 = некуда писать, отладки не будет
 void ser_putc(char c);
 void ser_puts(const char *s);
 void ser_putd(u64 d);

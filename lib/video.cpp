@@ -2,76 +2,65 @@
 #include "video.h"
 #include "string.h"
 #include "debug.h"
+#include "HAL/hal-video.h"
 
 u8 automs = 0;
 u8 termin = 0;
-volatile u8* VGA = (volatile u8*)0xB8000;
 
 u8 VGA_COLOR = 0x2;
 
 
 void terminal::move_cursor() {
 	if (number != termin) return;
-	outb(0x3D4, 0x0F);
-	outb(0x3D5, (u8)(ccursor & 0xFF));
-	outb(0x3D4, 0x0E);
-	outb(0x3D5, (u8)((ccursor >> 8) & 0xFF));
+	set_cur(ccursor % VGA_WIDTH, ccursor / VGA_WIDTH);
+}
+
+// Клетка экрана: в память терминала, а если он сейчас на экране, то и туда
+void terminal::set_cell(u16 pos, char c, u8 color) {
+	if (pos >= VGA_WIDTH * VGA_HEIGHT) return;
+	FAKEVGA[pos * 2] = (u8)c;
+	FAKEVGA[pos * 2 + 1] = color;
+	if (number == termin) {
+		set_ch(pos % VGA_WIDTH, pos / VGA_WIDTH, c);
+		set_cl(pos % VGA_WIDTH, pos / VGA_WIDTH, color);
+	}
 }
 
 void terminal::del_symbol(void) {
 	if (ccursor > 0) {
 		ccursor--;
-		FAKEVGA[ccursor * 2] = ' ';
-		FAKEVGA[ccursor * 2 + 1] = VGA_COLOR;
-		if (number == termin) {
-			VGA[ccursor * 2] = ' ';
-			VGA[ccursor * 2 + 1] = VGA_COLOR;
-		}
+		set_cell(ccursor, ' ', VVGA_COLOR);
 		move_cursor();
 	}
 }
 
 void terminal::clear_screen(void) {
-	for (u16 i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i) {
-		FAKEVGA[i * 2] = ' ';
-		FAKEVGA[i * 2 + 1] = VGA_COLOR;
-	}
-	if (number == termin) {
-		for (u16 i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i) {
-			VGA[i * 2] = ' ';
-			VGA[i * 2 + 1] = VGA_COLOR;
-		}
-	}
+	for (u16 i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i) set_cell(i, ' ', VVGA_COLOR);
 	ccursor = 0;
 	move_cursor();
 }
 
 void terminal::set_char(u8 x, u8 y, char c) {
-	u16 pos = y * VGA_WIDTH + x;
-	FAKEVGA[pos * 2] = (u8)c;
-	FAKEVGA[pos * 2 + 1] = VVGA_COLOR;
-	if (number == termin) {
-		VGA[pos * 2] = (u8)c;
-		VGA[pos * 2 + 1] = VVGA_COLOR;
-	}
+	set_cell(y * VGA_WIDTH + x, c, VVGA_COLOR);
 }
 
 void terminal::set_color(u8 x, u8 y, char c) {
 	u16 pos = y * VGA_WIDTH + x;
+	if (pos >= VGA_WIDTH * VGA_HEIGHT) return;
 	FAKEVGA[pos * 2 + 1] = (u8)c;
-	if (number == termin) {
-		VGA[pos * 2 + 1] = (u8)c;
-	}
+	if (number == termin) set_cl(pos % VGA_WIDTH, pos / VGA_WIDTH, (u8)c);
 }
 
 char terminal::get_char(u8 x, u8 y) {
 	u16 pos = y * VGA_WIDTH + x;
-	return (char)FAKEVGA[pos * 2];
+	if (pos >= VGA_WIDTH * VGA_HEIGHT) return 0;
+	return number == termin ? get_ch(pos % VGA_WIDTH, pos / VGA_WIDTH) : (char)FAKEVGA[pos * 2];
 }
 
 char terminal::get_color(u8 x, u8 y) {
 	u16 pos = y * VGA_WIDTH + x;
-	return (char)FAKEVGA[(pos * 2) + 1];
+	if (pos >= VGA_WIDTH * VGA_HEIGHT) return 0;
+	return number == termin ? get_cl(pos % VGA_WIDTH, pos / VGA_WIDTH) : FAKEVGA[pos * 2 + 1];
 }
 
 void terminal::move_screen() {
@@ -91,12 +80,14 @@ void terminal::move_screen() {
 	}
 }
 
-// Переносит сохранённый экран терминала (FAKEVGA) целиком в buf - используется
-// при переключении активного терминала (termin), чтобы отрисовать его на
-// реальном экране. На горячем пути (put_char и т.п.) не используется -
-// там пишем сразу в нужный байт VGA, без копирования всех 4000 байт.
+// Копирует экран терминала (FAKEVGA) целиком в buf, VGA_SIZE байт
 void terminal::copy_screen(char *buf) {
 	memcpy(buf, FAKEVGA, VGA_SIZE);
+}
+
+// Рисует экран терминала целиком - при переключении termin
+void terminal::draw_screen() {
+	for (u16 i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i) set_cell(i, FAKEVGA[i * 2], FAKEVGA[i * 2 + 1]);
 }
 
 void terminal::paste_screen(volatile char *buf) {
@@ -104,10 +95,10 @@ void terminal::paste_screen(volatile char *buf) {
 }
 
 void terminal::put_char_color(char c, int color) {
-	int col = VGA_COLOR;
-	VGA_COLOR = color;
+	int col = VVGA_COLOR;
+	VVGA_COLOR = color;
 	put_char(c);
-	VGA_COLOR = col;
+	VVGA_COLOR = col;
 }
 
 void terminal::put_char(char c) {
@@ -116,12 +107,7 @@ void terminal::put_char(char c) {
 	if (c == '\n') {
 		ccursor += (VGA_WIDTH - (ccursor % VGA_WIDTH));
 	} else {
-		FAKEVGA[ccursor * 2] = (u8)c;
-		FAKEVGA[ccursor * 2 + 1] = VGA_COLOR;
-		if (number == termin) {
-			VGA[ccursor * 2] = (u8)c;
-			VGA[ccursor * 2 + 1] = VGA_COLOR;
-		}
+		set_cell(ccursor, c, VVGA_COLOR);
 		++ccursor;
 	}
 

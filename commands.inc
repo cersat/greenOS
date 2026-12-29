@@ -8,7 +8,8 @@
 #include "lib/command.h"
 #include "lib/thread.h"
 #include "lib/process.h"
-#include "lib/HAL/hal.h"
+#include "lib/HAL/hal-power.h"
+#include "lib/HAL/hal-time.h"
 
 extern int read_select;
 extern u8 sector_buffer[PART_SIZE];
@@ -16,14 +17,11 @@ extern char tab_len;
 extern u8 utc;
 extern u8 inited;
 extern u8 termin;
-static char* const VGA;
 
 void scan_pci(void);
 void Cpanic(char *err);
 void delay(unsigned int ms);
-void rtc_wait(void);
 void compile_script(u32 src, u32 dst);
-u8 rtc_read(u8 reg);
 #endif
 
 extern const run_cmd commands[];
@@ -40,16 +38,16 @@ cmd_ret cmd_cls(cmd_args args, u8 termin) {
 cmd_ret cmd_color(cmd_args args, u8 termin) {
 	cmd_ret ret;
 	ret.errorcode = 0;
-	//wsf("d", args.amount);
 	if(args.amount < 1) {
         RET_ERRCODE(3, "Insufficient arguments");
 	}
-    int prev_color = VGA_COLOR;
+    u8 prev_color = terminals[termin].VVGA_COLOR;
 	terminals[termin].VVGA_COLOR = (str_to_hex(get_arg(args, 0)[0]) << 4) | str_to_hex(get_arg(args, 0)[1]);
-    if(!VGA_COLOR) {
+    if(!terminals[termin].VVGA_COLOR) {
         terminals[termin].VVGA_COLOR = prev_color;
         RET_ERRCODE(1, "Incorrect color");
     }
+    VGA_COLOR = terminals[termin].VVGA_COLOR;
 	return ret;
 }
 
@@ -121,7 +119,13 @@ cmd_ret cmd_info(cmd_args args, u8 termin) {
     cmd_ret ret;
     ret.errorcode = 0;
     file f = getFile(read_select);
-    terminals[termin].wsf("ssxsssdsd", "\nMode: 32bit", "\nColor: ", VGA_COLOR, "\nSelect: ", f.path, "\nDisk size: ", data_sectors_total, "\nThreads: ", thread_count());
+    terminals[termin].wsf("ssxsssdsd", 
+        "\nMode: 32bit", 
+        "\nColor: ", terminals[termin].VVGA_COLOR, 
+        "\nSelect: ", f.path, 
+        "\nDisk size: ", data_sectors_total, 
+        "\nThreads: ", thread_count()
+    );
     return ret;
 }
 
@@ -251,9 +255,15 @@ cmd_ret cmd_reboot(cmd_args args, u8) {
     (void)args;
     cmd_ret ret;
     ret.errorcode = 0;
-    outb(0x64, 0xFE);
+    power_reboot();
 	while(1); // NO MORE DEAD CODE BUGS
     return ret;
+}
+
+cmd_ret cmd_shutdown(cmd_args, u8 termin) {
+	cmd_ret ret;
+	make_syscall({SYS_SHUTDOWN, termin, thread_self_id(), nullptr});
+	return ret;
 }
 
 cmd_ret cmd_touch(cmd_args args, u8) {
@@ -286,6 +296,7 @@ cmd_ret cmd_del(cmd_args args, u8) {
 		RET_ERRCODE(2, "No file selected");
     }
     deleteFile(read_select);
+    read_select = 0;
     return ret;
 }
 
@@ -309,11 +320,11 @@ cmd_ret cmd_in(cmd_args args, u8 termin) {
 	}
     char mode = get_arg(args, 0)[0];
     u16 port = str_to_int(get_arg(args, 1));
-    char buf[5];
+    char buf[9];
     put_char(newline);
     if (mode == 'b') terminals[termin].write_string(int_to_str(inb(port), buf, 5));
-    if (mode == 'w') terminals[termin].write_string(int_to_str(inw(port), buf, 5));
-    if (mode == 'l') terminals[termin].write_string(int_to_str(inl(port), buf, 5));
+    if (mode == 'w') terminals[termin].write_string(int_to_str(inw(port), buf, 9));
+    if (mode == 'l') terminals[termin].write_string(int_to_str(inl(port), buf, 9));
     return ret;
 }
 
@@ -336,11 +347,8 @@ cmd_ret cmd_time(cmd_args args, u8 termin) {
     (void)args;
     cmd_ret ret;
     ret.errorcode = 0;
-    rtc_wait();
-    u8 sec  = rtc_read(0x00);
-    u8 min  = rtc_read(0x02);
-    u8 hour = rtc_read(0x04);
-    terminals[termin].wsf("cdcdcd", newline, (utc + hour) % 24, ':', min, ':', sec);
+    datetime t = time_now(utc);
+    terminals[termin].wsf("cdcdcd", newline, t.hour, ':', t.minute, ':', t.second);
     return ret;
 }
 
@@ -348,11 +356,8 @@ cmd_ret cmd_date(cmd_args args, u8 termin) {
     (void)args;
     cmd_ret ret;
     ret.errorcode = 0;
-    rtc_wait();
-    u8 day = rtc_read(0x07);
-    u8 mon = rtc_read(0x08);
-    u16 year = rtc_read(0x09);
-    terminals[termin].wsf("cdcdcd", newline, day, '.', mon, space, 2000 + year);
+    datetime t = time_now(utc);
+    terminals[termin].wsf("cdcdcd", newline, t.day, '.', t.month, space, t.year);
     return ret;
 }
 
@@ -365,6 +370,7 @@ cmd_ret cmd_utc(cmd_args args, u8 termin) {
 	}
     s16 t_utc = str_to_int(get_arg(args, 0));
     if(t_utc != -1) utc = t_utc;
+    settings_write(0, utc);
     return ret;
 }
 
@@ -433,9 +439,11 @@ cmd_ret cmd_cd(cmd_args args, u8 termin) {
 	if(args.amount < 1) {
 		RET_ERRCODE(1, "Insufficient arguments");
 	}
-
-    memcpy(terminals[termin].path, get_arg(args, 0), strlen(get_arg(args, 0)) + 1); // +1 чтобы скопировался \0 на конце
-	return ret;
+    u32 len = strlen(get_arg(args, 0));
+	if(len > 127) len = 127;
+	memcpy(terminals[termin].path, get_arg(args, 0), len);
+	terminals[termin].path[len] = 0;
+    return ret;
 }
 
 cmd_ret cmd_crash(cmd_args args, u8 termin) {
@@ -585,6 +593,7 @@ const run_cmd commands[] = {
     {cmd_scan_pci, "scan_pci"},
     {cmd_panic, "panic"},
     {cmd_reboot, "reboot"},
+    COMMAND(shutdown),
     {cmd_touch, "touch"},
     {cmd_del, "del"},
     {cmd_dir, "dir"},

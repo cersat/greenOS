@@ -48,6 +48,11 @@ class Disk:
 			die("не открыть " + path + ": " + str(e))
 		self.f.seek(0, os.SEEK_END)
 		self.total = self.f.tell() // SECTOR
+		self.f.seek(0)
+		mbr = self.f.read(SECTOR)
+		for i in range(446, 510, 16):   # раздел UEFI (тип 0xEF) не наш, как и в hal-disk.cpp
+			if mbr[i + 4] == 0xEF:
+				self.total = min(self.total, u32(mbr, i + 8))
 		self.cache = {}   # lba -> bytearray, прочитанные сектора
 		self.dirty = {}   # lba -> bytearray, то что запишем в конце
 

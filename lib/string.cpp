@@ -134,6 +134,12 @@ void *memset(volatile void *dest, int val, unsigned int n) {
     return (void*)dest;
 }
 
+int memcmp(const void *a, const void *b, unsigned int n) {
+	const u8 *x = (const u8*)a, *y = (const u8*)b;
+	for(; n; n--, x++, y++) if(*x != *y) return *x - *y;
+	return 0;
+}
+
 void *memcpy(volatile void *dest, volatile const void *src, unsigned int n) {
     volatile unsigned char *d = (volatile unsigned char*)dest;
     const volatile unsigned char *s = (const volatile unsigned char*)src;

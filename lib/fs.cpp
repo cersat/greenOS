@@ -1,5 +1,5 @@
 #include "fs.h"
-#include "HAL/hal.h"
+#include "HAL/hal-disk.h"
 #include "in-out.h"
 #include "string.h"
 

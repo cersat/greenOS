@@ -1,47 +1,47 @@
 alloc =2200
 setch 1 2 =32
 inc =1
-jne 1 =80 7
+jne 1 =80 2
 set =1 =0
 inc =2
-jne 2 =25 7
+jne 2 =25 2
 set =2 =0
 set =3 =100
 setch 1 2 =95
 in =0
-je 0 =9 269
-je 0 =8 225
-je *3 =2100 65
+je 0 =9 39
+je 0 =8 32
+je *3 =2100 10
 set *3 0
 inc =3
-jne 3 =0 135
+jne 3 =0 19
 inc =4
-je 0 =10 179
+je 0 =10 25
 setch 1 2 0
 inc =1
-jne 1 =80 65
+jne 1 =80 10
 set =1 =0
-jmp 195
+jmp 27
 setch 1 2 =32
 set =1 =0
-je 2 =24 214
+je 2 =24 30
 inc =2
-jmp 65
+jmp 10
 set =2 =0
-jmp 65
-je 1 =0 65
+jmp 10
+je 1 =0 10
 setch 1 2 =32
 dec =1
-jne 3 =0 261
+jne 3 =0 37
 dec =4
 dec =3
-jmp 65
+jmp 10
 setch 1 2 =32
 set *3 =0
 set =1 =0
 setch 1 =24 =32
 inc =1
-jne 1 =80 292
+jne 1 =80 42
 sets =12 "Save as: /"
 putc =0 =24 =12
 set =12 =47
@@ -49,21 +49,21 @@ set =7 =13
 set =1 =10
 setch 1 =24 =95
 in =0
-je 0 =9 567
-je 0 =10 492
-je 0 =8 457
-je 7 =39 373
+je 0 =9 73
+je 0 =10 66
+je 0 =8 61
+je 7 =39 50
 set 7 0
 setch 1 =24 0
 inc =7
 inc =1
-jmp 373
-je 7 =13 373
+jmp 50
+je 7 =13 50
 setch 1 =24 =32
 dec =7
 dec =1
-jmp 373
-je 7 =13 567
+jmp 50
+je 7 =13 73
 set 7 =0
 fnew =12 =8
 fwrite =8 =0 =100
